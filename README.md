@@ -1,3 +1,5 @@
+[![Crates.io](https://img.shields.io/crates/v/doze)](https://crates.io/crates/doze)
+
 # Doze
 
 A lightweight Rust framework for building audio plugins. Write plugin logic once and export to any supported format.
@@ -40,4 +42,4 @@ See [TODO.md](TODO.md) for what is implemented and what is planned.
 
 ## License
 
-Apache License 2.0. See `LICENSE`.
+Apache License 2.0. See [`LICENSE`](LICENSE).
