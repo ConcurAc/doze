@@ -12,6 +12,7 @@ readme = "README.md"
 [workspace]
 members = [
     "crates/doze_common",
+    "crates/doze_graph",
     "crates/doze_plugin",
 
     "backends/doze_clap",
@@ -27,6 +28,7 @@ version = "0.1.0"
 [workspace.dependencies]
 doze_common = { path = "crates/doze_common", version = "0.1" }
 doze_plugin = { path = "crates/doze_plugin", version = "0.1" }
+doze_graph = { path = "crates/doze_graph", version = "0.1" }
 doze_clap = { path = "backends/doze_clap", version = "0.1" }
 
 [features]

@@ -1,0 +1,14 @@
+[package]
+name = "doze_graph"
+version.workspace = true
+edition = "2024"
+description = "Graph implementation for doze digital signal processor"
+keywords = [ "doze", "audio", "graph" ]
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+readme = "README.md"
+
+[dependencies]
+doze_common.workspace = true
+heapless = "0.9"
