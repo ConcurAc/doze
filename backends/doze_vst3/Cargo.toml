@@ -1,0 +1,28 @@
+[package]
+name = "doze_vst3"
+version = "0.1.0"
+edition = "2024"
+description = "VST3 audio plugin format support for doze"
+keywords = [ "doze", "audio", "plugin", "vst3" ]
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+readme = "README.md"
+
+[dependencies]
+doze_common = { workspace = true, features = [ "std" ] }
+doze_plugin = { workspace = true }
+doze_host = { workspace = true, optional = true }
+doze_graph = { workspace = true, optional = true }
+
+rapidhash = "4.4.1"
+vst3 = "0.3.0"
+libloading = { version = "0.8", optional = true }
+
+[features]
+default = []
+host = [ "dep:doze_host", "dep:doze_graph", "dep:libloading" ]
+
+[[test]]
+name = "host_artifact"
+required-features = [ "host" ]

@@ -16,6 +16,7 @@ members = [
     "crates/doze_plugin",
 
     "backends/doze_clap",
+    "backends/doze_vst3",
 
     "crates/doze_host",
 ]
@@ -32,11 +33,14 @@ doze_plugin = { path = "crates/doze_plugin", version = "0.1" }
 doze_graph = { path = "crates/doze_graph", version = "0.1" }
 doze_host = { path = "crates/doze_host", version = "0.1" }
 doze_clap = { path = "backends/doze_clap", version = "0.1" }
+doze_vst3 = { path = "backends/doze_vst3", version = "0.1" }
 
 [features]
 clap = ["dep:doze_clap"]
+vst3 = ["dep:doze_vst3"]
 
 [dependencies]
 doze_plugin.workspace = true
 doze_common.workspace = true
 doze_clap = { workspace = true, optional = true }
+doze_vst3 = { workspace = true, optional = true }
