@@ -9,6 +9,8 @@ use alloc::{boxed::Box, ffi::CString, string::String};
 
 use super::weak::WeakIdentifier;
 
+/// An owned, heap-allocated identifier holding a null-terminated string.
+/// Cheap to hash and compare; the canonical form for plugin/port/param IDs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrongIdentifier(Box<CStr>);
 

@@ -1,12 +1,15 @@
 #[cfg(feature = "alloc")]
 mod strong;
+/// Owned, hashed identifier (requires feature `alloc`).
 #[cfg(feature = "alloc")]
 pub use strong::StrongIdentifier;
 
 mod weak;
+/// Borrowed identifier over a `&CStr`.
 pub use weak::WeakIdentifier;
 
 mod hash;
+/// A 32-bit (or other-width) hash of an identifier.
 pub use hash::IdentifierHash;
 
 // pub trait Identifier: Borrow<CStr> {

@@ -5,6 +5,8 @@ use core::{
     hash::{Hash, Hasher},
 };
 
+/// A borrowed identifier over a `&CStr`, used to name extension/vtable IDs at
+/// compile time without allocating.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WeakIdentifier<'i>(&'i CStr);
 
@@ -53,11 +55,13 @@ impl Display for WeakIdentifier<'_> {
 }
 
 impl<'i> WeakIdentifier<'i> {
+    /// The borrowed C string this identifier wraps.
     #[inline]
     pub const fn as_cstr(self) -> &'i CStr {
         self.0
     }
 
+    /// Wraps a borrowed C string as a weak identifier.
     #[inline]
     pub const fn from_cstr(value: &'i CStr) -> Self {
         Self(value)
@@ -66,6 +70,7 @@ impl<'i> WeakIdentifier<'i> {
 
 #[cfg(feature = "alloc")]
 impl super::strong::StrongIdentifier {
+    /// Borrows this owned identifier as a cheap [`WeakIdentifier`].
     #[inline]
     pub fn downgrade<'i>(&'i self) -> WeakIdentifier<'i> {
         WeakIdentifier(self.as_ref())

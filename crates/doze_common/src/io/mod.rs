@@ -1,14 +1,18 @@
 mod slice;
 
+/// Slice-backed [`Reader`]/[`Writer`] implementations.
 pub use slice::{SliceReader, SliceWriter};
 
 use crate::sample::Sample;
 
+/// A cursor that drains samples into an output slice, returning how many were
+/// read.
 pub trait Reader<T> {
     /// Read samples
     fn read(&mut self, output: &mut [T]) -> usize;
 }
 
+/// Convenience methods layered on [`Reader`].
 pub trait ReaderExt<T>: Reader<T> {
     /// Restart reading
     fn restart_read(&mut self);
@@ -20,11 +24,14 @@ pub trait ReaderExt<T>: Reader<T> {
     }
 }
 
+/// A cursor that accepts samples from an input slice, returning how many were
+/// written.
 pub trait Writer<T> {
     /// Write samples
     fn write(&mut self, input: &[T]) -> usize;
 }
 
+/// Convenience methods layered on [`Writer`].
 pub trait WriterExt<T>: Writer<T> {
     /// Restart writing
     fn restart_write(&mut self);
@@ -36,6 +43,7 @@ pub trait WriterExt<T>: Writer<T> {
     }
 }
 
+/// Streams `input` through `apply` into `output` in blocks of `N`.
 pub fn apply<T: Sample, const N: usize>(
     mut input: impl Reader<T>,
     mut output: impl Writer<T>,
@@ -54,6 +62,8 @@ pub fn apply<T: Sample, const N: usize>(
     }
 }
 
+/// Like [`apply`], but passes the whole `N`-element chunk (or final partial
+/// chunk) to `apply` at once.
 pub fn apply_chunks<T: Sample, const N: usize>(
     mut input: impl Reader<T>,
     mut output: impl Writer<T>,
@@ -70,6 +80,8 @@ pub fn apply_chunks<T: Sample, const N: usize>(
     }
 }
 
+/// Streams `input` into `output`, converting each sample via `map` in blocks
+/// of `N`. The input and output sample types may differ.
 pub fn map<I: Sample, O: Sample, const N: usize>(
     mut input: impl Reader<I>,
     mut output: impl Writer<O>,
@@ -89,6 +101,7 @@ pub fn map<I: Sample, O: Sample, const N: usize>(
     }
 }
 
+/// Like [`map`], but converts a whole `N`-element chunk at once.
 pub fn map_chunks<I: Sample, O: Sample, const N: usize>(
     mut input: impl Reader<I>,
     mut output: impl Writer<O>,

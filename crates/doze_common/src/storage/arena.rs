@@ -1,5 +1,8 @@
-use crate::storage::{LinearStorage, NonLinearStorage, Storage, vec::Vec};
+use core::marker::PhantomData;
 
+use crate::storage::{LinearStorage, NonLinearStorage, Storage};
+
+/// A slot in an arena: either occupied by an item or part of the free list.
 pub enum Slot<T> {
     Occupied {
         item: T,
@@ -22,25 +25,43 @@ impl<T> Slot<T> {
     }
 }
 
+/// A generation-checked handle into an arena. Reused slots bump the generation
+/// so stale handles fail lookups instead of returning unrelated items.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct ArenaHandle {
     slot: usize,
     generation: u32,
 }
 
-#[derive(Default)]
+/// A generational arena over a linear slot store.
 pub struct InnerArena<T, S>
 where
-    S: LinearStorage<Item = Slot<T>>, {
+    S: LinearStorage<Slot<T>>, {
     slots: S,
     occupied: Option<usize>,
     free: Option<usize>,
     count: usize,
+    _data: PhantomData<T>,
+}
+
+impl<T, S> Default for InnerArena<T, S>
+where
+    S: LinearStorage<Slot<T>> + Default,
+{
+    fn default() -> Self {
+        Self {
+            slots: S::default(),
+            occupied: None,
+            free: None,
+            count: 0,
+            _data: PhantomData,
+        }
+    }
 }
 
 impl<T, S> InnerArena<T, S>
 where
-    S: LinearStorage<Item = Slot<T>, Handle = usize>,
+    S: LinearStorage<Slot<T>, Handle = usize>,
 {
     fn link_at_head(&mut self, index: usize) {
         // Point new slot at current head
@@ -76,6 +97,7 @@ where
         }
     }
 
+    /// Iterates occupied entries in insertion order (most recent first).
     pub fn iter(&self) -> ArenaIterator<'_, T, S> {
         ArenaIterator {
             arena: self,
@@ -84,11 +106,10 @@ where
     }
 }
 
-impl<T, S> Storage for InnerArena<T, S>
+impl<T, S> Storage<T> for InnerArena<T, S>
 where
-    S: LinearStorage<Item = Slot<T>, Handle = usize>,
+    S: LinearStorage<Slot<T>, Handle = usize>,
 {
-    type Item = T;
     type Handle = ArenaHandle;
 
     fn capacity(&self) -> usize {
@@ -99,7 +120,7 @@ where
         self.count
     }
 
-    fn get(&self, handle: Self::Handle) -> Option<&Self::Item> {
+    fn get(&self, handle: Self::Handle) -> Option<&T> {
         match self.slots.get(handle.slot)? {
             Slot::Occupied {
                 item, generation, ..
@@ -108,7 +129,7 @@ where
         }
     }
 
-    fn get_mut(&mut self, handle: Self::Handle) -> Option<&mut Self::Item> {
+    fn get_mut(&mut self, handle: Self::Handle) -> Option<&mut T> {
         match self.slots.get_mut(handle.slot)? {
             Slot::Occupied {
                 item, generation, ..
@@ -118,11 +139,11 @@ where
     }
 }
 
-impl<T, S> NonLinearStorage for InnerArena<T, S>
+impl<T, S> NonLinearStorage<T> for InnerArena<T, S>
 where
-    S: LinearStorage<Item = Slot<T>, Handle = usize>,
+    S: LinearStorage<Slot<T>, Handle = usize>,
 {
-    fn insert(&mut self, item: T) -> Result<Self::Handle, Self::Item> {
+    fn insert(&mut self, item: T) -> Result<Self::Handle, T> {
         // Try to reuse a free slot
         if let Some(free_index) = self.free {
             if let Some(slot @ Slot::Free { .. }) = self.slots.get_mut(free_index) {
@@ -172,7 +193,7 @@ where
         })
     }
 
-    fn remove(&mut self, handle: Self::Handle) -> Option<Self::Item> {
+    fn remove(&mut self, handle: Self::Handle) -> Option<T> {
         let generation = match self.slots.get(handle.slot)? {
             Slot::Occupied { generation, .. } if *generation == handle.generation => *generation,
             _ => return None,
@@ -198,16 +219,17 @@ where
     }
 }
 
+/// Iterator over an arena's occupied entries, yielding `(handle, &item)`.
 pub struct ArenaIterator<'a, T, S>
 where
-    S: LinearStorage<Item = Slot<T>>, {
+    S: LinearStorage<Slot<T>>, {
     arena: &'a InnerArena<T, S>,
     next: Option<usize>,
 }
 
 impl<'a, T, S> Iterator for ArenaIterator<'a, T, S>
 where
-    S: LinearStorage<Item = Slot<T>, Handle = usize>,
+    S: LinearStorage<Slot<T>, Handle = usize>,
 {
     type Item = (ArenaHandle, &'a T);
 
@@ -234,22 +256,28 @@ where
     }
 }
 
-pub type Arena<T, const N: usize> = InnerArena<T, Vec<Slot<T>, N>>;
+/// Fixed-size arena backed by a `heapless::Vec` of `N` slots.
+pub type Arena<T, const N: usize> = InnerArena<T, heapless::Vec<Slot<T>, N>>;
 
+/// Heap-backed arena (requires feature `alloc`).
 #[cfg(feature = "alloc")]
 pub mod alloc {
-    use super::{InnerArena, Slot};
-    use crate::storage::vec::alloc::Vec;
+    use core::marker::PhantomData;
 
-    pub type Arena<T> = InnerArena<T, Vec<Slot<T>>>;
+    use super::{InnerArena, Slot};
+
+    /// Heap-allocated arena.
+    pub type Arena<T> = InnerArena<T, ::alloc::vec::Vec<Slot<T>>>;
 
     impl<T> Arena<T> {
+        /// Creates an empty arena with the given initial slot capacity.
         pub fn with_capacity(capacity: usize) -> Self {
             Self {
-                slots: Vec::<Slot<T>>::with_capacity(capacity),
+                slots: ::alloc::vec::Vec::with_capacity(capacity),
                 occupied: None,
                 free: None,
                 count: 0,
+                _data: PhantomData,
             }
         }
     }

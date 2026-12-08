@@ -4,6 +4,9 @@ use rapidhash::v3::rapidhash_v3 as hash;
 
 use super::weak::WeakIdentifier;
 
+/// A hashed identifier: a fixed-width digest (typically `u32`) of a string
+/// identifier, used where storing the string itself is too costly (e.g. plugin
+/// feature IDs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IdentifierHash<T>(T);
 
@@ -15,6 +18,7 @@ impl<T> From<T> for IdentifierHash<T> {
 }
 
 impl<T: Copy> IdentifierHash<T> {
+    /// The underlying hash value.
     #[inline]
     pub fn get(&self) -> T {
         self.0

@@ -1,8 +1,11 @@
 use heapless::Vec;
 
+/// Lock-free plain-old-data buffers (ring, ping-pong).
 pub mod pod;
 
+/// A slice-backed sample buffer with a known capacity.
 pub trait Buffer<T>: AsRef<[T]> + AsMut<[T]> {
+    /// Total number of elements this buffer can hold.
     fn capacity(&self) -> usize;
 }
 

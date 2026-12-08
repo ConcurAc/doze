@@ -3,6 +3,7 @@ use crate::{
     sample::Sample,
 };
 
+/// A [`Reader`] over an immutable slice, advancing its read position.
 pub struct SliceReader<'d, T: Sample> {
     data: &'d [T],
     position: usize,
@@ -27,6 +28,7 @@ impl<T: Sample> Reader<T> for SliceReader<'_, T> {
     }
 }
 
+/// A [`Writer`] over a mutable slice, advancing its write position.
 pub struct SliceWriter<'d, T: Sample> {
     data: &'d mut [T],
     position: usize,

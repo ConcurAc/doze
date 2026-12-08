@@ -7,6 +7,9 @@ use crate::{
 
 const BUFFER_COUNT: usize = 2;
 
+/// Double buffer: writes fill the inactive half while reads drain the active
+/// half. The halves only swap once the write half is full, so a half is never
+/// written to while it is still being read.
 #[derive(Debug, Clone)]
 pub struct InnerPingPongBuffer<B> {
     buffers: [B; BUFFER_COUNT],
@@ -83,6 +86,7 @@ impl<T: Copy, B: Buffer<T>> WriterExt<T> for InnerPingPongBuffer<B> {
     }
 }
 
+/// Fixed-size double buffer over a stack array of `N` elements per half.
 pub type PingPongBuffer<T, const N: usize> = InnerPingPongBuffer<[T; N]>;
 
 impl<T: Pod, const N: usize> Default for PingPongBuffer<T, N> {
@@ -96,6 +100,7 @@ impl<T: Pod, const N: usize> Default for PingPongBuffer<T, N> {
     }
 }
 
+/// Heap-backed double buffer (requires feature `alloc`).
 #[cfg(feature = "alloc")]
 pub mod alloc {
     use alloc::{boxed::Box, vec};
@@ -104,9 +109,11 @@ pub mod alloc {
 
     use super::InnerPingPongBuffer;
 
+    /// Heap-allocated double buffer with `capacity` elements per half.
     pub type PingPongBuffer<T> = InnerPingPongBuffer<Box<[T]>>;
 
     impl<T: Pod> PingPongBuffer<T> {
+        /// Creates a zeroed double buffer of the given per-half capacity.
         pub fn new(capacity: usize) -> Self {
             let buffer = vec![T::zeroed(); capacity].into_boxed_slice();
             Self {

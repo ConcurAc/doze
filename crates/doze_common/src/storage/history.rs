@@ -1,16 +1,17 @@
-use crate::storage::{LinearStorage, Storage, vec::Vec};
+use core::marker::PhantomData;
 
+use crate::storage::{LinearStorage, Storage};
+
+/// A fixed-capacity history that overwrites the oldest entry once full,
+/// keeping entries in insertion order for oldest/recent access.
 #[derive(Default)]
-pub struct InnerHistory<S: LinearStorage> {
+pub struct InnerHistory<T, S: LinearStorage<T>> {
     storage: S,
     last: usize,
+    _data: PhantomData<T>,
 }
 
-impl<S> Storage for InnerHistory<S>
-where
-    S: LinearStorage,
-{
-    type Item = S::Item;
+impl<T, S: LinearStorage<T>> Storage<T> for InnerHistory<T, S> {
     type Handle = S::Handle;
 
     fn capacity(&self) -> usize {
@@ -20,31 +21,35 @@ where
         self.storage.len()
     }
 
-    fn get(&self, handle: Self::Handle) -> Option<&Self::Item> {
+    fn get(&self, handle: Self::Handle) -> Option<&T> {
         self.storage.get(handle)
     }
 
-    fn get_mut(&mut self, handle: Self::Handle) -> Option<&mut Self::Item> {
+    fn get_mut(&mut self, handle: Self::Handle) -> Option<&mut T> {
         self.storage.get_mut(handle)
     }
 }
 
-impl<T, S> InnerHistory<S>
+impl<T, S> InnerHistory<T, S>
 where
-    S: LinearStorage<Item = T, Handle = usize>,
+    S: LinearStorage<T, Handle = usize>,
 {
+    /// Number of entries currently stored.
     pub fn len(&self) -> usize {
         self.storage.len()
     }
 
+    /// Whether no entries are stored.
     pub fn is_empty(&self) -> bool {
         self.storage.len() == 0
     }
 
+    /// Whether the history is at capacity.
     pub fn is_full(&self) -> bool {
         self.storage.len() == self.storage.capacity()
     }
 
+    /// Appends `item`, overwriting the oldest entry when full.
     pub fn write(&mut self, item: T) {
         let cap = self.storage.capacity();
         let Err(item) = self.storage.push(item) else {
@@ -58,6 +63,7 @@ where
         self.last = (self.last + 1) % cap;
     }
 
+    /// The `steps`-th oldest entry (`0` = oldest).
     pub fn oldest(&self, steps: usize) -> Option<&T> {
         if steps >= self.len() {
             return None;
@@ -68,6 +74,7 @@ where
         self.storage.get(i)
     }
 
+    /// The `steps`-th most recent entry (`0` = newest).
     pub fn recent(&self, steps: usize) -> Option<&T> {
         if steps >= self.len() {
             return None;
@@ -77,35 +84,43 @@ where
         self.storage.get(i)
     }
 
+    /// The oldest entry.
     pub fn first(&self) -> Option<&T> {
         self.oldest(0)
     }
 
+    /// The most recent entry.
     pub fn last(&self) -> Option<&T> {
         self.recent(0)
     }
 
+    /// Empties the history.
     pub fn clear(&mut self) {
         while self.storage.pop().is_some() {}
         self.last = 0;
     }
 }
 
-pub type History<T, const N: usize> = InnerHistory<Vec<T, N>>;
+/// Fixed-size history backed by a `heapless::Vec` of `N` entries.
+pub type History<T, const N: usize> = InnerHistory<T, heapless::Vec<T, N>>;
 
+/// Heap-backed history (requires feature `alloc`).
 #[cfg(feature = "alloc")]
 pub mod alloc {
-    use crate::storage::vec::alloc::Vec;
+    use core::marker::PhantomData;
 
     use super::InnerHistory;
 
-    pub type History<T> = InnerHistory<Vec<T>>;
+    /// Heap-allocated history.
+    pub type History<T> = InnerHistory<T, ::alloc::vec::Vec<T>>;
 
     impl<T> History<T> {
+        /// Creates an empty history with the given initial capacity.
         pub fn with_capacity(capacity: usize) -> Self {
             Self {
-                storage: Vec::with_capacity(capacity),
+                storage: ::alloc::vec::Vec::with_capacity(capacity),
                 last: 0,
+                _data: PhantomData,
             }
         }
     }

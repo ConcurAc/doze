@@ -5,6 +5,8 @@ use crate::{
     io::{Reader, ReaderExt, Writer, WriterExt},
 };
 
+/// Ring buffer: a single fixed-capacity buffer where reads and writes wrap
+/// around, overwriting the oldest data when full.
 #[derive(Debug)]
 pub struct InnerRingBuffer<B> {
     buffer: B,
@@ -96,6 +98,7 @@ impl<T, B: Buffer<T>> AsMut<[T]> for InnerRingBuffer<B> {
     }
 }
 
+/// Fixed-size ring buffer over a stack array of `N` elements.
 pub type RingBuffer<T, const N: usize> = InnerRingBuffer<[T; N]>;
 
 impl<T: Pod, const N: usize> Default for RingBuffer<T, N> {
@@ -116,6 +119,7 @@ impl<T, const N: usize> Buffer<T> for RingBuffer<T, N> {
     }
 }
 
+/// Heap-backed ring buffer (requires feature `alloc`).
 #[cfg(feature = "alloc")]
 pub mod alloc {
 
@@ -125,11 +129,20 @@ pub mod alloc {
 
     use super::InnerRingBuffer;
 
+    /// Heap-allocated ring buffer.
     pub type RingBuffer<T> = InnerRingBuffer<Box<[T]>>;
 
     impl<T> RingBuffer<T> {
+        /// Creates a ring buffer of the given capacity. Elements are
+        /// uninitialized until written.
         pub fn new(capacity: usize) -> Self {
             Self {
+                // SAFETY: `assume_init` only strips the `MaybeUninit` wrapper.
+                // Elements are uninitialized, but they are never read before a
+                // `write` stores them, and `count`/`read_position` prevent the
+                // reader from observing unwritten slots. This relies on `T`
+                // being a POD-like type (the audio-sample use) whose every bit
+                // pattern is a valid value.
                 buffer: unsafe { Box::new_uninit_slice(capacity).assume_init() },
                 write_position: 0,
                 read_position: 0,

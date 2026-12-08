@@ -1,6 +1,8 @@
 macro_rules! primitive {
     ($($ty:ty)|+) => {
+        /// Any primitive numeric type usable as a sample.
         pub trait Primitive: $(PrimitiveCast<$ty> +)+ Sized {
+            /// Converts `self` into any other primitive numeric type.
             #[inline]
             fn as_primitive<P: PrimitiveCast<Self>>(self) -> P {
                 P::from_primitive(self)
@@ -12,7 +14,9 @@ macro_rules! primitive {
 
 primitive!(u8 | u16 | u32 | u64 | u128 | usize | i8 | i16 | i32 | i64 | i128 | isize | f32 | f64);
 
+/// Lossy conversion between primitive numeric types, implemented via `as`.
 pub trait PrimitiveCast<T> {
+    /// Converts `value` into `Self` with `as` semantics.
     fn from_primitive(value: T) -> Self;
 }
 
