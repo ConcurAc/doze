@@ -17,6 +17,7 @@ members = [
 
     "backends/doze_clap",
 
+    "crates/doze_host",
 ]
 
 [workspace.package]
@@ -29,6 +30,7 @@ version = "0.1.0"
 doze_common = { path = "crates/doze_common", version = "0.1" }
 doze_plugin = { path = "crates/doze_plugin", version = "0.1" }
 doze_graph = { path = "crates/doze_graph", version = "0.1" }
+doze_host = { path = "crates/doze_host", version = "0.1" }
 doze_clap = { path = "backends/doze_clap", version = "0.1" }
 
 [features]

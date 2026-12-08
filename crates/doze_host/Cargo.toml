@@ -1,0 +1,13 @@
+[package]
+name = "doze_host"
+version.workspace = true
+edition = "2024"
+description = "Format-agnostic host for doze audio plugins"
+keywords = [ "doze", "audio", "host", "plugin" ]
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+readme = "README.md"
+
+[dependencies]
+doze_graph = { path = "../../crates/doze_graph" }
