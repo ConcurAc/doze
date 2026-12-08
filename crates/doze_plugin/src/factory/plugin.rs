@@ -1,19 +1,12 @@
 use crate::{
     PluginApi,
-    extensions::{Bridge, Extension},
+    extensions::{Bridge, Extension, IntoPayload},
     plugin::{Plugin, descriptor::PluginDescriptor},
 };
 
-use doze_common::identifier::WeakIdentifier;
+use std::marker::PhantomData;
 
-use std::{borrow::Borrow, marker::PhantomData};
-
-pub trait PluginFactory {
-    fn descriptor_count(&self) -> usize;
-    fn get_descriptor(&self, index: usize) -> Option<impl Borrow<PluginDescriptor>>;
-    fn create_plugin(&self, identifier: WeakIdentifier) -> Option<Box<dyn Plugin>>;
-}
-
+/// Collects plugin definitions and hands them to a backend's entry point.
 #[derive(Clone)]
 pub struct PluginFactoryBuilder<A: PluginApi> {
     definitions: Vec<PluginDefinition<A>>,
@@ -29,28 +22,38 @@ impl<A: PluginApi> IntoIterator for PluginFactoryBuilder<A> {
 }
 
 impl<A: PluginApi> PluginFactoryBuilder<A> {
+    /// Creates an empty factory.
     pub fn new() -> Self {
         Self {
             definitions: Vec::new(),
         }
     }
+    /// Every definition collected so far.
     pub fn get_definitions(&self) -> &[PluginDefinition<A>] {
         &self.definitions
     }
+    /// Adds a plugin definition to the factory.
     pub fn add_plugin(mut self, definition: PluginDefinition<A>) -> Self {
         self.definitions.push(definition);
         self
     }
 }
 
+/// A fully assembled plugin: its constructor, metadata, context and extensions.
 #[derive(Clone)]
 pub struct PluginDefinition<A: PluginApi> {
+    /// Instantiates a fresh plugin instance.
     pub creator: fn() -> Box<dyn Plugin>,
+    /// Host-facing metadata.
     pub descriptor: PluginDescriptor,
+    /// Per-backend context (currently empty).
     pub context: PluginContext,
+    /// The plugin's extensions, wrapped for this backend.
     pub extensions: Vec<A::Extension>,
 }
 
+/// Builds a [`PluginDefinition`] by accumulating creator, descriptor and
+/// extensions.
 pub struct PluginBuilder<A: PluginApi, P: Plugin> {
     creator: Option<fn() -> Box<dyn Plugin>>,
     descriptor: Option<PluginDescriptor>,
@@ -75,21 +78,27 @@ impl<A: PluginApi, P: Plugin> Default for PluginBuilder<A, P> {
 }
 
 impl<A: PluginApi, P: Plugin> PluginBuilder<A, P> {
+    /// Sets the plugin constructor.
     pub fn set_creator(mut self, creator: fn() -> Box<dyn Plugin>) -> Self {
         self.creator = Some(creator);
         self
     }
+    /// Sets the plugin descriptor.
     pub fn set_descriptor(mut self, descriptor: PluginDescriptor) -> Self {
         self.descriptor = Some(descriptor);
         self
     }
+    /// Sets the per-backend context.
     pub fn set_context(mut self, context: PluginContext) -> Self {
         self.context = Some(context);
         self
     }
-    pub fn add_extension<E: Extension>(mut self, extension: E) -> Self {
-        let bridge = <A::Extension as Bridge>::wrap(extension);
-        self.extensions.push(bridge);
+    /// Adds an extension, converting it into the backend's payload type.
+    pub fn add_extension<E>(mut self, extension: E) -> Self
+    where
+        E: Extension + IntoPayload<A::Extension>,
+    {
+        self.extensions.push(<A::Extension as Bridge>::wrap(extension));
         self
     }
 }
@@ -108,13 +117,12 @@ impl<A: PluginApi, P: Plugin> Into<PluginDefinition<A>> for PluginBuilder<A, P> 
     }
 }
 
-#[derive(Clone)]
-pub struct PluginContext {
-    pub event_capacity: usize,
-}
+/// Per-backend construction context. Currently empty; reserved for future
+/// backend-specific configuration so `PluginBuilder`'s shape stays stable.
+#[derive(Clone, Default)]
+pub struct PluginContext;
 
-impl Default for PluginContext {
-    fn default() -> Self {
-        Self { event_capacity: 32 }
-    }
+impl PluginContext {
+    // ponytail: reserved for per-backend context (e.g. a bound on the event queue).
+    // Empty until a backend actually needs it; `set_context` keeps the builder API stable.
 }

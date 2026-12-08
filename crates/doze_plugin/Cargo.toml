@@ -13,4 +13,3 @@ readme = "README.md"
 doze_common.workspace = true
 
 bitflags = "2.11"
-parking_lot = "0.12"

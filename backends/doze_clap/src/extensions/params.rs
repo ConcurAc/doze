@@ -24,7 +24,7 @@ use clap_sys::ext::params::{
 use doze_common::{fmt::NullTermMessage, identifier::WeakIdentifier};
 use doze_plugin::{
     extensions::{
-        PluginAccess,
+        IntoPayload, PluginAccess,
         params::{Param, ParamFlags, ParamInterpolation, Params},
     },
     plugin::Plugin,
@@ -33,7 +33,7 @@ use doze_plugin::{
 use crate::{
     ClapId,
     events::{ClapEventSender, iter::ClapHostEventIter},
-    extensions::{ClapExtensionDescriptor, ClapExtensions, ClapExtern, ClapPayload},
+    extensions::{ClapBridge, ClapExtensionDescriptor, ClapExtensions},
     plugin::ClapPluginWrapper,
 };
 
@@ -43,12 +43,13 @@ struct ClapParamInfo<'p> {
     pub cookie: *const f64,
 }
 
-impl<P: Plugin> ClapPayload<Params<P>> for ClapExtern {
-    fn get() -> ClapExtensions {
+impl<P: Plugin> IntoPayload<ClapBridge> for Params<P> {
+    fn payload() -> ClapExtensions {
         ClapParams::<P>::CLAP_EXTENSION
     }
 }
 
+/// CLAP params extension adapter for a plugin's [`Params`].
 pub struct ClapParams<P: Plugin>(PhantomData<P>);
 
 impl<P: Plugin> ClapParams<P> {
@@ -66,7 +67,13 @@ impl<P: Plugin> ClapParams<P> {
 }
 
 impl<P: Plugin> ClapParams<P> {
+    /// `clap_plugin_params.count` callback.
+    ///
+    /// # Safety
+    /// `clap_plugin` must be a valid, live `clap_plugin` created by this crate.
     unsafe extern "C" fn count(clap_plugin: *const clap_plugin) -> u32 {
+        // SAFETY: `clap_plugin` is valid per the caller contract; `from_raw`
+        // handles null.
         let Some(wrapper) = (unsafe { ClapPluginWrapper::from_raw(clap_plugin) }) else {
             return 0;
         };
@@ -77,14 +84,23 @@ impl<P: Plugin> ClapParams<P> {
         (params.count)(plugin) as u32
     }
 
+    /// `clap_plugin_params.get_info` callback.
+    ///
+    /// # Safety
+    /// `clap_plugin` must be a valid, live `clap_plugin` created by this crate;
+    /// `clap_param_info` must be null or a valid, writable out-param.
     unsafe extern "C" fn get_info(
         clap_plugin: *const clap_plugin,
         index: u32,
         clap_param_info: *mut clap_param_info,
     ) -> bool {
+        // SAFETY: `clap_param_info` is null or valid per the caller contract;
+        // `as_mut` handles null.
         let Some(clap_param_info) = (unsafe { clap_param_info.as_mut() }) else {
             return false;
         };
+        // SAFETY: `clap_plugin` is valid per the caller contract; `from_raw`
+        // handles null.
         let Some(wrapper) = (unsafe { ClapPluginWrapper::from_raw(clap_plugin) }) else {
             return false;
         };
@@ -106,14 +122,23 @@ impl<P: Plugin> ClapParams<P> {
         true
     }
 
+    /// `clap_plugin_params.get_value` callback.
+    ///
+    /// # Safety
+    /// `plugin` must be a valid, live `clap_plugin` created by this crate;
+    /// `value` must be null or a valid, writable out-param.
     unsafe extern "C" fn get_value(
         plugin: *const clap_plugin,
         param_id: clap_id,
         value: *mut f64,
     ) -> bool {
+        // SAFETY: `value` is null or valid per the caller contract; `as_mut`
+        // handles null.
         let Some(value) = (unsafe { value.as_mut() }) else {
             return false;
         };
+        // SAFETY: `plugin` is valid per the caller contract; `from_raw` handles
+        // null.
         let Some(wrapper) = (unsafe { ClapPluginWrapper::from_raw(plugin) }) else {
             return false;
         };
@@ -131,6 +156,11 @@ impl<P: Plugin> ClapParams<P> {
         true
     }
 
+    /// `clap_plugin_params.value_to_text` callback.
+    ///
+    /// # Safety
+    /// `clap_plugin` must be a valid, live `clap_plugin` created by this crate;
+    /// `display` must be null or a valid, writable buffer of `size` bytes.
     unsafe extern "C" fn value_to_text(
         clap_plugin: *const clap_plugin,
         param_id: clap_id,
@@ -141,8 +171,12 @@ impl<P: Plugin> ClapParams<P> {
         if display.is_null() {
             return false;
         }
+        // SAFETY: `display` is non-null and writable for `size` bytes per the
+        // caller contract.
         let buffer = unsafe { core::slice::from_raw_parts_mut(display as *mut u8, size as usize) };
         let mut message = NullTermMessage::new(buffer);
+        // SAFETY: `clap_plugin` is valid per the caller contract; `from_raw`
+        // handles null.
         let Some(wrapper) = (unsafe { ClapPluginWrapper::from_raw(clap_plugin) }) else {
             return false;
         };
@@ -159,21 +193,33 @@ impl<P: Plugin> ClapParams<P> {
         (p.value_to_text)(&mut message, value)
     }
 
+    /// `clap_plugin_params.text_to_value` callback.
+    ///
+    /// # Safety
+    /// `clap_plugin` must be a valid, live `clap_plugin` created by this crate;
+    /// `display` must be null or a valid NUL-terminated C string; `value` must
+    /// be null or a valid, writable out-param.
     unsafe extern "C" fn text_to_value(
         clap_plugin: *const clap_plugin,
         param_id: clap_id,
         display: *const i8,
         value: *mut f64,
     ) -> bool {
+        // SAFETY: `value` is null or valid per the caller contract; `as_mut`
+        // handles null.
         let Some(value) = (unsafe { value.as_mut() }) else {
             return false;
         };
         if display.is_null() {
             return false;
         }
+        // SAFETY: `display` is non-null and a valid NUL-terminated string per
+        // the caller contract.
         let Some(text) = (unsafe { CStr::from_ptr(display).to_str().ok() }) else {
             return false;
         };
+        // SAFETY: `clap_plugin` is valid per the caller contract; `from_raw`
+        // handles null.
         let Some(wrapper) = (unsafe { ClapPluginWrapper::from_raw(clap_plugin) }) else {
             return false;
         };
@@ -194,28 +240,41 @@ impl<P: Plugin> ClapParams<P> {
         true
     }
 
+    /// `clap_plugin_params.flush` callback.
+    ///
+    /// # Safety
+    /// `clap_plugin` must be a valid, live `clap_plugin` created by this crate;
+    /// `input_events` and `output_events` must be valid CLAP event lists (or
+    /// null).
     unsafe extern "C" fn flush(
         clap_plugin: *const clap_plugin,
         input_events: *const clap_input_events,
         output_events: *const clap_output_events,
     ) {
+        // SAFETY: `clap_plugin` is valid per the caller contract; `from_raw_mut`
+        // handles null.
         let Some(wrapper) = (unsafe { ClapPluginWrapper::from_raw_mut(clap_plugin) }) else {
             return;
         };
+        // SAFETY: `input_events` is null or valid per the caller contract;
+        // `as_ref` handles null.
         let Some(input_events) = (unsafe { input_events.as_ref() }) else {
             return;
         };
+        // SAFETY: `output_events` is null or valid per the caller contract;
+        // `as_ref` handles null.
         let Some(output_events) = (unsafe { output_events.as_ref() }) else {
             return;
         };
         let Some(params) = wrapper.extensions.get::<Params<P>>() else {
             return;
         };
+        // SAFETY: `input_events` is a valid event list valid for `wrapper`.
         let input_iter_option = unsafe { ClapHostEventIter::new(input_events, &wrapper.entities) };
         let Some(mut input_iter) = input_iter_option else {
             return;
         };
-        let Some(mut sender) = ClapEventSender::new(output_events, &mut wrapper.sent_events) else {
+        let Some(mut sender) = ClapEventSender::new(output_events) else {
             return;
         };
         let plugin = Params::<P>::get_mut(wrapper.plugin.as_mut());
@@ -325,41 +384,42 @@ impl<'p> From<&Param> for ClapParamFlags {
 }
 
 bitflags::bitflags! {
+    /// CLAP parameter behavior/capability flags.
     #[derive(Debug, Clone, Copy)]
     pub struct ClapParamFlags: u32 {
-        // param is stepped — integer values only
+        /// Parameter is stepped — integer values only.
         const STEPPED  = CLAP_PARAM_IS_STEPPED;
-        // param is enum — values are labeled
+        /// Parameter is an enum — values are labeled.
         const ENUM     = CLAP_PARAM_IS_ENUM;
-        // param value wraps around — e.g. pan, phase
+        /// Parameter value wraps around (e.g. pan, phase).
         const PERIODIC = CLAP_PARAM_IS_PERIODIC;
-        // param hidden from user — internal use
+        /// Parameter hidden from the user (internal use).
         const HIDDEN   = CLAP_PARAM_IS_HIDDEN;
-        // param cannot be changed by user or automation
+        /// Parameter cannot be changed by the user or automation.
         const READONLY = CLAP_PARAM_IS_READONLY;
-        // param is the plugin's bypass
+        /// Parameter is the plugin's bypass.
         const IS_BYPASS = CLAP_PARAM_IS_BYPASS;
-        // param can be automated
+        /// Parameter can be automated.
         const AUTOMATABLE             = CLAP_PARAM_IS_AUTOMATABLE;
-        // param can be automated per note id (polyphonic)
+        /// Parameter can be automated per note id (polyphonic).
         const AUTOMATABLE_PER_NOTE_ID = CLAP_PARAM_IS_AUTOMATABLE_PER_NOTE_ID;
-        // param can be automated per key
+        /// Parameter can be automated per key.
         const AUTOMATABLE_PER_KEY     = CLAP_PARAM_IS_AUTOMATABLE_PER_KEY;
-        // param can be automated per MIDI channel
+        /// Parameter can be automated per MIDI channel.
         const AUTOMATABLE_PER_CHANNEL = CLAP_PARAM_IS_AUTOMATABLE_PER_CHANNEL;
-        // param can be automated per note port
+        /// Parameter can be automated per note port.
         const AUTOMATABLE_PER_PORT    = CLAP_PARAM_IS_AUTOMATABLE_PER_PORT;
-        // param supports modulation signal
+        /// Parameter supports a modulation signal.
         const MODULATABLE             = CLAP_PARAM_IS_MODULATABLE;
-        // param supports per note id modulation (polyphonic)
+        /// Parameter supports per note id modulation (polyphonic).
         const MODULATABLE_PER_NOTE_ID = CLAP_PARAM_IS_MODULATABLE_PER_NOTE_ID;
-        // param supports per key modulation
+        /// Parameter supports per key modulation.
         const MODULATABLE_PER_KEY     = CLAP_PARAM_IS_MODULATABLE_PER_KEY;
-        // param supports per channel modulation
+        /// Parameter supports per channel modulation.
         const MODULATABLE_PER_CHANNEL = CLAP_PARAM_IS_MODULATABLE_PER_CHANNEL;
-        // param supports per port modulation
+        /// Parameter supports per port modulation.
         const MODULATABLE_PER_PORT    = CLAP_PARAM_IS_MODULATABLE_PER_PORT;
-        // param needs process() to be called to update value
+        /// Parameter needs `process()` to be called to update its value.
         const REQUIRES_PROCESS        = CLAP_PARAM_REQUIRES_PROCESS;
     }
 }

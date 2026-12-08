@@ -39,13 +39,13 @@ pub struct Process<'h, 'p> {
     ///
     /// Audio data can be provided by the host as either `f32` or `f64`.
     /// The ports are declared in the `AudioPorts` extension.
-    pub audio_inputs: &'h dyn AudioBus<'h>,
+    pub audio_inputs: &'h dyn AudioBus,
 
     /// Output audio buses (one per output port).
     ///
     /// Write processed audio here.
     /// The ports are declared in the `AudioPorts` extension.
-    pub audio_outputs: &'h dyn AudioBus<'h>,
+    pub audio_outputs: &'h dyn AudioBus,
 
     /// Iterator over incoming host events for this processing block.
     pub events: &'h mut dyn Iterator<Item = Event<HostEvent>>,
@@ -99,21 +99,37 @@ pub enum Status {
     Error,
 }
 
+/// Sample format a bus carries for the current block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleFormat {
+    /// 32-bit floating point samples.
+    F32,
+    /// 64-bit floating point samples.
+    F64,
+}
+
 /// Trait for accessing audio input or output buses.
 ///
 /// A bus contains one or more audio channels (e.g., stereo = 2 channels).
-/// The plugin can query the bus for buffers in different sample formats
-/// (f32 or f64).
+/// The plugin queries `sample_format()` once, then calls the matching getter.
+/// Format-specific backends (LV2/LADSPA/DSSI are f32 only) implement only the
+/// getter they support; the other returns `UnsupportedFormat`.
 ///
 /// # Implementation Notes
 /// Typically implemented by the host's audio processing framework.
 /// Plugins do not implement this trait directly.
-pub trait AudioBus<'h> {
+pub trait AudioBus {
     /// Get the number of channels in this bus.
     ///
     /// # Returns
     /// Number of channels (audio ports). For stereo: 2, for mono: 1, etc.
     fn count(&self) -> usize;
+
+    /// Which sample format this bus carries for the current block.
+    ///
+    /// Branch on this once and call the matching getter, instead of probing
+    /// both getters.
+    fn sample_format(&self) -> SampleFormat;
 
     /// Get an f32 audio buffer for the given port index.
     ///
@@ -123,11 +139,13 @@ pub trait AudioBus<'h> {
     /// # Returns
     /// - `Ok(buffer)`: Valid audio buffer for this port
     /// - `Err(NotFound)`: Port index out of range
-    /// - `Err(IsF64)`: This port uses `f64` format, not `f32`
+    /// - `Err(UnsupportedFormat)`: This port is not f32
     /// - `Err(Null)`: Buffer pointer is null (should not happen)
-    fn get_f32_buffer(&self, index: usize) -> Result<AudioBuffer<'h, f32>, AudioBufferError>;
+    fn get_f32_buffer(&self, index: usize) -> Result<AudioBuffer<'_, f32>, AudioBufferError>;
 
     /// Get an f64 audio buffer for the given port index.
+    ///
+    /// Defaults to `UnsupportedFormat`; only f64-capable backends override it.
     ///
     /// # Arguments
     /// - `index`: Port index (0 <= `index` < `count()`)
@@ -135,9 +153,12 @@ pub trait AudioBus<'h> {
     /// # Returns
     /// - `Ok(buffer)`: Valid audio buffer for this port
     /// - `Err(NotFound)`: Port index out of range
-    /// - `Err(IsF32)`: This port uses `f32` format, not `f64`
+    /// - `Err(UnsupportedFormat)`: This backend/port cannot carry f64
     /// - `Err(Null)`: Buffer pointer is null (should not happen)
-    fn get_f64_buffer(&self, index: usize) -> Result<AudioBuffer<'h, f64>, AudioBufferError>;
+    fn get_f64_buffer(&self, index: usize) -> Result<AudioBuffer<'_, f64>, AudioBufferError> {
+        let _ = index;
+        Err(AudioBufferError::UnsupportedFormat)
+    }
 }
 
 /// Audio buffer for reading or writing sample data.
@@ -171,12 +192,15 @@ impl<'p, T: Sample> AudioBuffer<'p, T> {
     /// - `Some(reader)`: Safe read-only access to the channel's samples
     /// - `None`: Channel index out of range
     pub fn get_reader(&self, channel: usize) -> Option<SliceReader<'p, T>> {
-        let buffer = self
-            .channels
-            .get(channel)
-            .map(|&d| unsafe { core::slice::from_raw_parts(d as *const _, self.frames) })?;
+        let &data = self.channels.get(channel)?;
+        if data.is_null() {
+            return None;
+        }
 
-        Some(buffer.into())
+        // SAFETY: `data` is non-null (checked above) and, per [`AudioBuffer::new`]
+        // safety contract, points to `frames` valid, aligned `T` samples that
+        // remain valid for `'p`.
+        Some(unsafe { core::slice::from_raw_parts(data as *const _, self.frames) }.into())
     }
 
     /// Get a mutable writer for a specific channel.
@@ -188,36 +212,33 @@ impl<'p, T: Sample> AudioBuffer<'p, T> {
     /// - `Some(writer)`: Safe write access to the channel's samples
     /// - `None`: Channel index out of range
     pub fn get_writer(&mut self, channel: usize) -> Option<SliceWriter<'p, T>> {
-        let buffer = self
-            .channels
-            .get(channel)
-            .map(|&d| unsafe { core::slice::from_raw_parts_mut(d, self.frames) })?;
+        let &data = self.channels.get(channel)?;
+        if data.is_null() {
+            return None;
+        }
 
-        Some(buffer.into())
+        // SAFETY: `data` is non-null (checked above) and, per [`AudioBuffer::new`]
+        // safety contract, points to `frames` valid, aligned `T` samples that
+        // remain valid for `'p`.
+        Some(unsafe { core::slice::from_raw_parts_mut(data, self.frames) }.into())
     }
 
     /// Iterate over all channels with immutable read access.
     ///
     /// # Returns
-    /// An iterator of readers, one per channel. Readers may be None if
-    /// a channel has a null pointer.
-    pub fn iter_reader(&self) -> ReaderIter<'_, T> {
-        ReaderIter {
-            buffer: self,
-            channel: 0,
-        }
+    /// One reader per channel. `None` where the host supplied a null channel
+    /// pointer (silent channel), so callers can stay channel-aligned.
+    pub fn iter_reader(&self) -> impl Iterator<Item = Option<SliceReader<'p, T>>> + '_ {
+        (0..self.count()).map(|channel| self.get_reader(channel))
     }
 
     /// Iterate over all channels with mutable write access.
     ///
     /// # Returns
-    /// An iterator of writers, one per channel. Writers may be None if
-    /// a channel has a null pointer.
-    pub fn iter_writer(&'p mut self) -> WriterIter<'p, T> {
-        WriterIter {
-            buffer: self,
-            channel: 0,
-        }
+    /// One writer per channel. `None` where the host supplied a null channel
+    /// pointer (discarded channel), so callers can stay channel-aligned.
+    pub fn iter_writer(&mut self) -> impl Iterator<Item = Option<SliceWriter<'p, T>>> + '_ {
+        (0..self.count()).map(|channel| self.get_writer(channel))
     }
 
     /// Mark a channel as constant (all samples are the same value).
@@ -239,7 +260,7 @@ impl<'p, T: Sample> AudioBuffer<'p, T> {
     pub fn unset_constant(&mut self, channel: usize) {
         debug_assert!(channel < MAX_CONSTANT_CHANNEL);
         if channel < MAX_CONSTANT_CHANNEL {
-            self.constant_mask |= 0 << channel;
+            self.constant_mask &= !(1 << channel);
         }
     }
 
@@ -297,44 +318,6 @@ impl<'h, T: Sample> AudioBuffer<'h, T> {
     }
 }
 
-/// Iterator over immutable channel readers.
-///
-/// Iterates through each channel and yields a reader for that channel.
-/// Readers may be None if a channel has a null pointer.
-pub struct ReaderIter<'b, T: Sample> {
-    buffer: &'b AudioBuffer<'b, T>,
-    channel: usize,
-}
-
-impl<'b, T: Sample> Iterator for ReaderIter<'b, T> {
-    type Item = SliceReader<'b, T>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let reader = self.buffer.get_reader(self.channel);
-        self.channel += 1;
-        reader
-    }
-}
-
-/// Iterator over mutable channel writers.
-///
-/// Iterates through each channel and yields a writer for that channel.
-/// Writers may be None if a channel has a null pointer.
-pub struct WriterIter<'b, T: Sample> {
-    buffer: &'b mut AudioBuffer<'b, T>,
-    channel: usize,
-}
-
-impl<'b, T: Sample> Iterator for WriterIter<'b, T> {
-    type Item = SliceWriter<'b, T>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let writer = self.buffer.get_writer(self.channel);
-        self.channel += 1;
-        writer
-    }
-}
-
 /// Error type for audio buffer access.
 ///
 /// Returned when attempting to access an audio buffer in an unsupported format
@@ -344,18 +327,42 @@ pub enum AudioBufferError {
     /// Port/channel index not found (out of bounds).
     NotFound,
 
-    /// Requested f32 buffer but port uses f64 format.
+    /// This port/backend cannot carry the requested sample format.
     ///
-    /// The plugin should try `get_f64_buffer()` instead.
-    IsF32,
-
-    /// Requested f64 buffer but port uses f32 format.
-    ///
-    /// The plugin should try `get_f32_buffer()` instead.
-    IsF64,
+    /// Query `sample_format()` and call the matching getter.
+    UnsupportedFormat,
 
     /// Buffer pointer is null (should not happen in normal operation).
     ///
     /// This indicates a problem with the host's buffer setup.
     Null,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A backend that only ever provides f32 data (LV2/LADSPA/DSSI).
+    struct F32Only;
+
+    impl AudioBus for F32Only {
+        fn count(&self) -> usize {
+            1
+        }
+        fn sample_format(&self) -> SampleFormat {
+            SampleFormat::F32
+        }
+        fn get_f32_buffer(&self, _: usize) -> Result<AudioBuffer<'_, f32>, AudioBufferError> {
+            Err(AudioBufferError::Null)
+        }
+    }
+
+    #[test]
+    fn f32_only_bus_rejects_f64_by_default() {
+        assert_eq!(F32Only.sample_format(), SampleFormat::F32);
+        assert_eq!(
+            F32Only.get_f64_buffer(0).err(),
+            Some(AudioBufferError::UnsupportedFormat)
+        );
+    }
 }

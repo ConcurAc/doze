@@ -1,157 +1,102 @@
-use std::marker::PhantomData;
-
 use clap_sys::{
     audio_buffer::clap_audio_buffer,
     process::{
         CLAP_PROCESS_CONTINUE, CLAP_PROCESS_CONTINUE_IF_NOT_QUIET, CLAP_PROCESS_ERROR,
-        CLAP_PROCESS_SLEEP, CLAP_PROCESS_TAIL, clap_process, clap_process_status,
+        CLAP_PROCESS_SLEEP, CLAP_PROCESS_TAIL, clap_process_status,
     },
 };
 
-use doze_plugin::{
-    events::{Event, HostEvent},
-    process::{AudioBuffer, AudioBufferError, AudioBus, Process, Status},
+use doze_plugin::process::{
+    AudioBuffer, AudioBufferError, AudioBus, SampleFormat, Status,
 };
 
-use crate::events::ClapEventSender;
-
-pub struct ClapProcess<'h, 'p> {
+/// Audio bus backed by a contiguous CLAP buffer array.
+pub struct ClapAudioBus<'h> {
+    buffers: &'h [clap_audio_buffer],
     frames: usize,
-    steady_time: i64,
-
-    audio_inputs: ClapAudioInput<'h>,
-    audio_outputs: ClapAudioOutput<'h>,
-
-    events: &'h mut dyn Iterator<Item = Event<HostEvent>>,
-    sender: ClapEventSender<'h, 'p>,
 }
 
-impl<'h, 'p> Into<Process<'h, 'p>> for &'p mut ClapProcess<'h, 'p> {
-    fn into(self) -> Process<'h, 'p> {
-        Process {
-            frames: self.frames,
-            steady_time: self.steady_time,
-            audio_inputs: &self.audio_inputs,
-            audio_outputs: &self.audio_outputs,
-            events: &mut self.events,
-            sender: &mut self.sender,
-        }
+impl<'h> ClapAudioBus<'h> {
+    /// Wraps `count` CLAP audio buffers as a borrowable bus.
+    ///
+    /// A null `buffers` with `count == 0` is legal and yields an empty bus;
+    /// otherwise `buffers` must point to `count` valid `clap_audio_buffer`s
+    /// valid for `'h`.
+    pub fn new(buffers: *const clap_audio_buffer, count: u32, frames: usize) -> Self {
+        // A null pointer with a count of zero is legal in CLAP.
+        let buffers = if buffers.is_null() || count == 0 {
+            &[]
+        } else {
+            // SAFETY: non-null and non-zero count; per the CLAP host contract
+            // `buffers` points to `count` valid `clap_audio_buffer`s for `'h`.
+            unsafe { core::slice::from_raw_parts(buffers, count as usize) }
+        };
+
+        Self { buffers, frames }
     }
-}
 
-impl<'h, 'p> ClapProcess<'h, 'p> {
-    pub fn new(
-        clap_process: &'h clap_process,
-        events: &'h mut dyn Iterator<Item = Event<HostEvent>>,
-        sender: ClapEventSender<'h, 'p>,
-    ) -> Option<Self> {
-        let frames = clap_process.frames_count as usize;
-        Some(Self {
-            frames,
-            steady_time: clap_process.steady_time,
-            audio_inputs: ClapAudioInput::from(clap_process),
-            audio_outputs: ClapAudioOutput::from(clap_process),
-            events,
-            sender,
+    /// Resolve one buffer, guarding against null pointers.
+    ///
+    /// `data` yields the requested sample format field; `wrong_format` is
+    /// returned when the other format is present instead.
+    fn buffer<T>(
+        &self,
+        index: usize,
+        data: impl FnOnce(&clap_audio_buffer) -> *mut *mut T,
+        wrong_format: AudioBufferError,
+    ) -> Result<AudioBuffer<'_, T>, AudioBufferError>
+    where
+        T: doze_common::sample::Sample,
+    {
+        let buffer = self.buffers.get(index).ok_or(AudioBufferError::NotFound)?;
+        let data = data(buffer);
+
+        if data.is_null() {
+            return Err(if buffer.data32.is_null() && buffer.data64.is_null() {
+                AudioBufferError::Null
+            } else {
+                wrong_format
+            });
+        }
+
+        // SAFETY: `data` is non-null (checked above) and points to
+        // `channel_count` valid channel-pointers for this block; each must
+        // reference `frames` valid samples per the CLAP host contract.
+        Ok(unsafe {
+            AudioBuffer::new(
+                core::slice::from_raw_parts_mut(data, buffer.channel_count as usize),
+                self.frames,
+                buffer.constant_mask,
+                buffer.latency,
+            )
         })
     }
 }
 
-pub struct ClapAudioBus<'h, D> {
-    buffers: &'h [clap_audio_buffer],
-    frames: usize,
-
-    _direction: PhantomData<D>,
-}
-
-impl<'h, D> AudioBus<'h> for ClapAudioBus<'_, D> {
+impl AudioBus for ClapAudioBus<'_> {
     fn count(&self) -> usize {
         self.buffers.len()
     }
-    fn get_f32_buffer(&self, index: usize) -> Result<AudioBuffer<'h, f32>, AudioBufferError> {
-        let Some(buffer) = self.buffers.get(index) else {
-            return Err(AudioBufferError::NotFound);
-        };
 
-        if buffer.data32.is_null() {
-            return if buffer.data64.is_null() {
-                Err(AudioBufferError::Null)
-            } else {
-                Err(AudioBufferError::IsF64)
-            };
+    fn sample_format(&self) -> SampleFormat {
+        // CLAP may populate either pointer; use the first buffer as the signal
+        // for which format the host filled this block.
+        match self.buffers.first() {
+            Some(buffer) if !buffer.data64.is_null() => SampleFormat::F64,
+            _ => SampleFormat::F32,
         }
-
-        Ok(unsafe {
-            AudioBuffer::new(
-                core::slice::from_raw_parts_mut(buffer.data32, buffer.channel_count as usize),
-                self.frames,
-                buffer.constant_mask,
-                buffer.latency,
-            )
-        })
     }
-    fn get_f64_buffer(&self, index: usize) -> Result<AudioBuffer<'h, f64>, AudioBufferError> {
-        let Some(buffer) = self.buffers.get(index) else {
-            return Err(AudioBufferError::NotFound);
-        };
 
-        if buffer.data64.is_null() {
-            return if buffer.data32.is_null() {
-                Err(AudioBufferError::Null)
-            } else {
-                Err(AudioBufferError::IsF32)
-            };
-        }
+    fn get_f32_buffer(&self, index: usize) -> Result<AudioBuffer<'_, f32>, AudioBufferError> {
+        self.buffer(index, |b| b.data32, AudioBufferError::UnsupportedFormat)
+    }
 
-        Ok(unsafe {
-            AudioBuffer::new(
-                core::slice::from_raw_parts_mut(buffer.data64, buffer.channel_count as usize),
-                self.frames,
-                buffer.constant_mask,
-                buffer.latency,
-            )
-        })
+    fn get_f64_buffer(&self, index: usize) -> Result<AudioBuffer<'_, f64>, AudioBufferError> {
+        self.buffer(index, |b| b.data64, AudioBufferError::UnsupportedFormat)
     }
 }
 
-pub type ClapAudioInput<'p> = ClapAudioBus<'p, Input>;
-
-pub struct Input;
-
-impl<'p> From<&'p clap_process> for ClapAudioBus<'p, Input> {
-    fn from(process: &'p clap_process) -> Self {
-        Self {
-            buffers: unsafe {
-                core::slice::from_raw_parts(
-                    process.audio_inputs,
-                    process.audio_inputs_count as usize,
-                )
-            },
-            frames: process.frames_count as usize,
-            _direction: PhantomData,
-        }
-    }
-}
-
-pub type ClapAudioOutput<'h> = ClapAudioBus<'h, Output>;
-
-pub struct Output;
-
-impl<'h> From<&'h clap_process> for ClapAudioOutput<'h> {
-    fn from(process: &'h clap_process) -> Self {
-        Self {
-            buffers: unsafe {
-                core::slice::from_raw_parts(
-                    process.audio_outputs,
-                    process.audio_outputs_count as usize,
-                )
-            },
-            frames: process.frames_count as usize,
-            _direction: PhantomData,
-        }
-    }
-}
-
+/// Maps a doze processing [`Status`] to its CLAP process status code.
 pub fn status_to_clap(status: Status) -> clap_process_status {
     match status {
         Status::Continue => CLAP_PROCESS_CONTINUE,

@@ -109,23 +109,8 @@ pub enum PortGroup {
     #[default]
     Mono,
 
-    /// Left channel of a stereo pair.
-    Left,
-
-    /// Right channel of a stereo pair.
-    Right,
-
     /// Stereo pair (left + right).
     Stereo,
-
-    /// Mid channel (for mid-side encoding).
-    Mid,
-
-    /// Side channel (for mid-side encoding).
-    Side,
-
-    /// Mid-side stereo pair.
-    MidSide,
 
     /// Surround format with arbitrary number of channels.
     Surround {
@@ -138,9 +123,6 @@ pub enum PortGroup {
         /// Ambisonic order (0, 1, 2, 3, etc.).
         order: u32,
     },
-
-    /// Generic/unspecified channel layout.
-    Generic,
 }
 
 impl PortGroup {
@@ -148,12 +130,9 @@ impl PortGroup {
     pub fn channel_count(&self) -> u32 {
         match self {
             Self::Mono => 1,
-            Self::Left | Self::Right => 1,
-            Self::Mid | Self::Side => 1,
-            Self::Stereo | Self::MidSide => 2,
+            Self::Stereo => 2,
             Self::Surround { channel_count } => *channel_count,
             Self::Ambisonic { order } => (order + 1) * (order + 1),
-            Self::Generic => 0,
         }
     }
 }

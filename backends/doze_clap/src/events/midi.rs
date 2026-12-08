@@ -26,8 +26,6 @@ const MIDI_MAX_VALUE_F32: f32 = 127.0;
 const MIDI_PITCH_BEND_CENTER: i16 = 8192;
 const MIDI_PITCH_BEND_MSB_SHIFT: u8 = 7;
 
-// --- Shared helpers ---
-
 fn midi_note_from_clap_note(e: &clap_event_note) -> MidiNote {
     MidiNote {
         port: e.port_index as u8,
@@ -72,8 +70,7 @@ fn clap_expression_id_to_note_expression(id: i32) -> NoteExpression {
     }
 }
 
-// --- CLAP → Host ---
-
+/// Converts a CLAP note event into a doze host event (note on/off/choke).
 pub fn clap_note_to_host_event<'r>(e: &clap_event_note) -> Option<Event<HostEvent>> {
     let note = midi_note_from_clap_note(e);
     let midi_event = match e.header.type_ as u16 {
@@ -95,6 +92,7 @@ pub fn clap_note_to_host_event<'r>(e: &clap_event_note) -> Option<Event<HostEven
     })
 }
 
+/// Converts a CLAP per-note expression event into a doze host event.
 pub fn clap_note_expression_to_host_event(
     e: &clap_event_note_expression,
 ) -> Option<Event<HostEvent>> {
@@ -109,6 +107,7 @@ pub fn clap_note_expression_to_host_event(
     })
 }
 
+/// Converts a CLAP raw MIDI event into a doze host event.
 pub fn clap_midi_to_host_event<'r>(e: &clap_event_midi) -> Option<Event<HostEvent>> {
     Some(Event {
         sample_offset: e.header.time,
@@ -181,8 +180,7 @@ fn clap_midi_bytes_to_host_midi_event(e: &clap_event_midi) -> Option<HostMidiEve
     Some(event)
 }
 
-// --- Plugin → CLAP ---
-
+/// Converts a doze plugin MIDI event into a CLAP event, if representable.
 pub fn midi_event_to_clap(event: &Event<PluginEvent<'_>>) -> Option<ClapEvent> {
     let PluginEvent::Midi(midi) = &event.event else {
         return None;

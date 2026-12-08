@@ -6,16 +6,16 @@
 - [x] plugin extensions
   - [x] `audio-ports` — define input and output port layout
   - [x] `params` — declare parameters, automation, and modulation
-  - [ ] `state` — save and load plugin state
-  - [ ] `state-context` — state with preset/duplicate/project context
-  - [ ] `note-ports` — polyphonic note support and MIDI 2.0 mapping
-  - [ ] `latency` — report processing latency to host
-  - [ ] `tail` — report processing tail length
-  - [ ] `render` — realtime vs offline render mode
+  - [x] `state` — save and load plugin state
+  - [x] `state-context` — state with preset/duplicate/project context
+  - [x] `note-ports` — polyphonic note support and MIDI 2.0 mapping
+  - [x] `latency` — report processing latency to host
+  - [x] `tail` — report processing tail length
+  - [x] `render` — realtime vs offline render mode
   - [ ] `voice-info` — voice count for polyphonic modulation
-  - [ ] `gui` — generic GUI window lifecycle
+  - [x] `gui` — generic GUI window lifecycle
   - [ ] `audio-ports-config` — pre-defined port configurations
-  - [ ] `audio-ports-activation` — activate and deactivate individual audio ports
+  - [x] `audio-ports-activation` — activate and deactivate individual audio ports
   - [ ] `configurable-audio-ports` — request plugin apply a given port configuration
   - [ ] `surround` — surround channel mapping inspection
   - [ ] `ambisonic` — ambisonic channel mapping inspection
@@ -26,8 +26,8 @@
   - [ ] `track-info` — track context provided by host
   - [ ] `context-menu` — exchange context menu entries with host
 - [ ] host extensions
-  - [ ] `log` — aggregate plugin logs via host
-  - [ ] `thread-check` — validate current thread context
+  - [x] `log` — aggregate plugin logs via host
+  - [x] `thread-check` — validate current thread context
   - [ ] `thread-pool` — submit work to the host thread pool
   - [ ] `timer-support` — register periodic timer callbacks
   - [ ] `posix-fd-support` — register I/O handlers

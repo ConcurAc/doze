@@ -1,20 +1,32 @@
-#![feature(min_specialization)]
+//! CLAP backend: adapts the format-neutral `doze_plugin` contracts to the CLAP
+//! C ABI, and (feature `host`) hosts CLAP plugins from a doze graph.
 
 use doze_common::identifier::IdentifierHash;
 use doze_plugin::PluginApi;
 
 use crate::extensions::ClapBridge;
 
+/// Re-export of the raw `clap-sys` bindings.
 pub use clap_sys;
 
+/// Re-export of `doze_plugin` for entry-point macros.
 pub use doze_plugin;
 
+/// CLAP event encoding/decoding.
 pub mod events;
+/// Plugin-side CLAP adapters for each doze extension.
 pub mod extensions;
+/// CLAP plugin factory assembly.
 pub mod factory;
+/// Host-side CLAP loading/instancing (feature `host`).
+#[cfg(feature = "host")]
+pub mod host;
+/// CLAP plugin wrapper and descriptor mapping.
 pub mod plugin;
+/// CLAP `process` bridge.
 pub mod process;
 
+/// Marker type naming the CLAP plugin standard.
 #[derive(Clone)]
 pub struct Clap;
 
@@ -22,8 +34,13 @@ impl PluginApi for Clap {
     type Extension = ClapBridge;
 }
 
+/// A CLAP plugin id: a 32-bit hash of the plugin's string identifier.
 pub type ClapId = IdentifierHash<u32>;
 
+/// Exports a doze entry point as a CLAP shared library.
+///
+/// Generates the `clap_entry` symbol and the plugin factory callback CLAP
+/// hosts expect.
 #[macro_export]
 macro_rules! export {
     ($entry:ty) => {
@@ -54,10 +71,17 @@ macro_rules! export {
                 ptr::null,
             };
 
+            /// CLAP entry `init` callback; builds the plugin factory.
+            ///
+            /// # Safety
+            /// Called by the CLAP host: `plugin_path` must be null or a valid
+            /// NUL-terminated C string.
             pub unsafe extern "C" fn init(plugin_path: *const c_char) -> bool {
                 let pathbuf = if plugin_path.is_null() {
                     None
                 } else {
+                    // SAFETY: `plugin_path` is non-null and a valid
+                    // NUL-terminated string per the caller contract.
                     unsafe {
                         Some(PathBuf::from(
                             CStr::from_ptr(plugin_path).to_string_lossy().as_ref(),
@@ -67,7 +91,7 @@ macro_rules! export {
 
                 let path = pathbuf.as_ref().map(PathBuf::as_path);
 
-                let Some(builder) = <$entry as Entry<Clap>>::init(path) else {
+                let Some(builder) = <$entry as Entry<$crate::Clap>>::init(path) else {
                     return false;
                 };
 
@@ -76,8 +100,12 @@ macro_rules! export {
                 true
             }
 
+            /// CLAP entry `deinit` callback; drops the plugin factory.
+            ///
+            /// # Safety
+            /// Called by the CLAP host; safe to call at any time after `init`.
             pub unsafe extern "C" fn deinit() {
-                <$entry as Entry<Clap>>::deinit();
+                <$entry as Entry<$crate::Clap>>::deinit();
                 *CLAP_PLUGIN_FACTORY.lock() = None;
             }
 

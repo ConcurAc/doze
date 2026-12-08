@@ -7,7 +7,7 @@ Middleware abstraction layer for building audio plugins, independent of any spec
 ## Overview
 
 `doze_plugin` defines the core traits and types used to implement audio plugins within the doze
-framework. It is format-agnostic — the same plugin implementation can target CLAP, VST, or any
+framework. It is format-agnostic — the same plugin implementation can target CLAP, VST3, or any
 other format via a format-specific crate (e.g. `doze_clap`).
 
 ## Core Traits
@@ -24,22 +24,17 @@ impl Plugin for MyPlugin {
 }
 ```
 
-### `Entry<A: PluginApi>`
+### `Entry`
 
 The factory entry point. Construct your plugin descriptors, extensions, and builders here,
 then return a `PluginFactoryBuilder` to register them with the host.
 
-```rust
-impl<A: PluginApi> Entry<A> for MyEntry {
-    fn init(path: Option<&Path>) -> Option<PluginFactoryBuilder<A>> { .. }
-}
-```
-
-For fine-grained control of the Entry implementation across different formats you can create separate `impl` for each API.
+`Api` names the plugin standard this entry targets, so the backend resolves which
+extensions it carries at compile time. A plugin targets one backend per entry type.
 
 ```rust
 impl Entry<doze_clap::Clap> for MyEntry {
-    fn init(path: Option<&Path>) -> Option<PluginFactoryBuilder<doze_clap::Clap>> { .. }
+    fn init(_path: Option<&Path>) -> Option<PluginFactoryBuilder<doze_clap::Clap>> { .. }
 }
 ```
 
@@ -71,7 +66,7 @@ storage as it provides both stable ordering and symbol-based lookup.
 let params = Params::<MyPlugin> {
     count: |plugin| { .. },
     get: |plugin, index| { .. },
-    flush: |plugin, events, _output| { .. },
+    flush: |plugin, events, sender| { .. },
 }
 ```
 
@@ -100,3 +95,7 @@ doze_clap::export!(MyEntry);
 ## Status
 
 See [TODO.md](TODO.md) for what is implemented and what is planned.
+
+## License
+
+Apache License 2.0. See [`LICENSE`](../../LICENSE).

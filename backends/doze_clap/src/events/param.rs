@@ -10,8 +10,6 @@ use doze_plugin::{
 use super::{CLAP_NOTE_WILDCARD, ClapEvent, ClapEventFlags, make_header};
 use crate::ClapId;
 
-// --- Shared helpers ---
-
 fn note_context_from_clap(note_id: i32, port_index: i16, channel: i16, key: i16) -> NoteContext {
     NoteContext {
         note_id: (note_id != CLAP_NOTE_WILDCARD).then_some(note_id as u32),
@@ -42,8 +40,7 @@ fn note_context_to_clap(context: &NoteContext) -> (i32, i16, i16, i16) {
     )
 }
 
-// --- CLAP → Host ---
-
+/// Converts a CLAP parameter-value event into a doze host event.
 pub fn clap_param_value_to_host_event<'r>(
     e: &clap_event_param_value,
     registry: &'r EntityRegistry<ClapId>,
@@ -61,6 +58,7 @@ pub fn clap_param_value_to_host_event<'r>(
     })
 }
 
+/// Converts a CLAP parameter-modulation event into a doze host event.
 pub fn clap_param_mod_to_host_event(
     e: &clap_event_param_mod,
     registry: &EntityRegistry<ClapId>,
@@ -78,8 +76,7 @@ pub fn clap_param_mod_to_host_event(
     })
 }
 
-// --- Plugin → CLAP ---
-
+/// Converts a doze plugin parameter event into a CLAP event, if representable.
 pub fn param_event_to_clap(event: &Event<PluginEvent<'_>>) -> Option<ClapEvent> {
     match &event.event {
         PluginEvent::Param(PluginParamEvent::Value { id, value, context }) => {

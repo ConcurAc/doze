@@ -59,6 +59,7 @@ const STEREO: &[u8] = CLAP_PLUGIN_FEATURE_STEREO.to_bytes();
 const SURROUND: &[u8] = CLAP_PLUGIN_FEATURE_SURROUND.to_bytes();
 const AMBISONIC: &[u8] = CLAP_PLUGIN_FEATURE_AMBISONIC.to_bytes();
 
+/// Maps a CLAP feature string to doze's [`PluginFeature`].
 pub fn feature_from_clap(feature: impl AsRef<CStr>) -> Option<PluginFeature> {
     match feature.as_ref().to_bytes() {
         INSTRUMENT => Some(PluginFeature::Instrument),
@@ -104,6 +105,7 @@ pub fn feature_from_clap(feature: impl AsRef<CStr>) -> Option<PluginFeature> {
     }
 }
 
+/// Maps a doze [`PluginFeature`] to its CLAP feature string.
 pub fn feature_as_clap(feature: &PluginFeature) -> Option<&'static CStr> {
     match feature {
         PluginFeature::Instrument => Some(CLAP_PLUGIN_FEATURE_INSTRUMENT),

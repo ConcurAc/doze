@@ -56,24 +56,24 @@ impl Into<clap_plugin_descriptor> for &InnerClapPluginDescriptor {
     }
 }
 
-// SAFETY
-// *const c_char points to data owned by the struct,
-// so pointers are valid so long as the struct lives.
+// SAFETY: `*const c_char` points to data owned by the struct, so the pointers
+// stay valid for as long as the struct lives.
 unsafe impl Send for InnerClapPluginDescriptor {}
 
-// SAFETY
-// Struct is read only with *const c_char as well as other fields
-// entirely private. Raw memory addresses for this struct are shared
-// over FFI, external modificaton is possible, we assume this data
-// will be treated as read only across FFI.
+// SAFETY: the struct is read-only over FFI: `*const c_char` plus otherwise
+// private fields. Raw addresses are shared over FFI and cannot be made
+// private, so we assume the host treats this data as read-only.
 unsafe impl Sync for InnerClapPluginDescriptor {}
 
+/// Owns the strings backing a CLAP plugin descriptor and the derived
+/// [`clap_plugin_descriptor`] whose pointers reference them.
 pub struct ClapPluginDescriptor {
     descriptor: clap_plugin_descriptor,
     _inner: InnerClapPluginDescriptor,
 }
 
 impl ClapPluginDescriptor {
+    /// Borrows the raw CLAP descriptor to hand to the host.
     pub fn get(&self) -> &clap_plugin_descriptor {
         &self.descriptor
     }

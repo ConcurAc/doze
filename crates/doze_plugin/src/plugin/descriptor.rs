@@ -8,7 +8,7 @@ use super::feature::PluginFeature;
 /// and display information about the plugin.
 ///
 /// # Fields
-/// - `id`: Unique plugin identifier (e.g., "com.company.plugin")
+/// - `id`: Unique plugin identifier
 /// - `name`: Display name
 /// - `vendor`: Developer/company name
 /// - `version`: Plugin version

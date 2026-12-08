@@ -21,7 +21,7 @@ use clap_sys::{
 use doze_common::identifier::WeakIdentifier;
 use doze_plugin::{
     extensions::{
-        PluginAccess,
+        IntoPayload, PluginAccess,
         audio_ports::{AudioPortFlags, AudioPorts, PortDirection, PortGroup},
     },
     plugin::Plugin,
@@ -30,12 +30,12 @@ use doze_plugin::{
 
 use crate::{
     ClapId,
-    extensions::{ClapExtensionDescriptor, ClapExtensions, ClapExtern, ClapPayload},
+    extensions::{ClapBridge, ClapExtensionDescriptor, ClapExtensions},
     plugin::ClapPluginWrapper,
 };
 
-impl<P: Plugin> ClapPayload<AudioPorts<P>> for ClapExtern {
-    fn get() -> ClapExtensions {
+impl<P: Plugin> IntoPayload<ClapBridge> for AudioPorts<P> {
+    fn payload() -> ClapExtensions {
         ClapAudioPorts::<P>::CLAP_EXTENSION
     }
 }
@@ -53,7 +53,13 @@ impl<P: Plugin> ClapAudioPorts<P> {
 }
 
 impl<P: Plugin> ClapAudioPorts<P> {
+    /// `clap_plugin_audio_ports.count` callback.
+    ///
+    /// # Safety
+    /// `clap_plugin` must be a valid, live `clap_plugin` created by this crate.
     unsafe extern "C" fn count(clap_plugin: *const clap_plugin, is_input: bool) -> u32 {
+        // SAFETY: `clap_plugin` is valid per the caller contract; `from_raw`
+        // handles null.
         let Some(wrapper) = (unsafe { ClapPluginWrapper::from_raw(clap_plugin) }) else {
             return 0;
         };
@@ -73,12 +79,19 @@ impl<P: Plugin> ClapAudioPorts<P> {
         (audio_ports.count)(plugin, direction) as u32
     }
 
+    /// `clap_plugin_audio_ports.get` callback.
+    ///
+    /// # Safety
+    /// `clap_plugin` must be a valid, live `clap_plugin` created by this crate;
+    /// `clap_audio_port_info` must be null or a valid, writable out-param.
     unsafe extern "C" fn get(
         clap_plugin: *const clap_plugin,
         index: u32,
         is_input: bool,
         clap_audio_port_info: *mut clap_audio_port_info,
     ) -> bool {
+        // SAFETY: `clap_plugin` is valid per the caller contract; `from_raw`
+        // handles null.
         let Some(wrapper) = (unsafe { ClapPluginWrapper::from_raw(clap_plugin) }) else {
             return false;
         };
@@ -87,6 +100,8 @@ impl<P: Plugin> ClapAudioPorts<P> {
             return false;
         };
 
+        // SAFETY: `clap_audio_port_info` is null or a valid out-param per the
+        // caller contract; `as_mut` handles null.
         let Some(clap_audio_port_info) = (unsafe { clap_audio_port_info.as_mut() }) else {
             return false;
         };
@@ -122,9 +137,13 @@ impl<P: Plugin> ClapAudioPorts<P> {
     }
 }
 
+/// A CLAP audio-port descriptor resolved for one `get` call.
 pub struct ClapAudioPortInfo<'d> {
+    /// Stable port id.
     pub id: ClapId,
+    /// doze-side port metadata.
     pub descriptor: &'d AudioPortDescriptor,
+    /// In-place pairing port id, if any.
     pub in_place_pair: Option<ClapId>,
 }
 
@@ -173,11 +192,16 @@ impl From<AudioPortFlags> for ClapAudioPortFlags {
 }
 
 bitflags::bitflags! {
+    /// CLAP audio-port capability flags.
     #[derive(Debug, Clone, Copy)]
     pub struct ClapAudioPortFlags: u32 {
+        /// The main port for its direction.
         const IS_MAIN = CLAP_AUDIO_PORT_IS_MAIN;
+        /// Supports 64-bit samples.
         const SUPPORTS_64BIT = CLAP_AUDIO_PORT_SUPPORTS_64BITS;
+        /// Prefers 64-bit samples.
         const PREFERS_64BIT = CLAP_AUDIO_PORT_PREFERS_64BITS;
+        /// Requires a common sample size across ports.
         const REQUIRES_COMMON_SAMPLE_SIZE = CLAP_AUDIO_PORT_REQUIRES_COMMON_SAMPLE_SIZE;
     }
 }
@@ -187,6 +211,7 @@ const STEREO: &'static [u8] = CLAP_PORT_STEREO.to_bytes();
 const SURROUND: &'static [u8] = CLAP_PORT_SURROUND.to_bytes();
 const AMBISONIC: &'static [u8] = CLAP_PORT_AMBISONIC.to_bytes();
 
+/// Maps a CLAP port-type string to a doze [`PortGroup`].
 pub fn port_group_from_clap(port_type: &CStr, channel_count: u32) -> Option<PortGroup> {
     match port_type.to_bytes() {
         MONO => Some(PortGroup::Mono),
@@ -206,14 +231,12 @@ pub fn port_group_from_clap(port_type: &CStr, channel_count: u32) -> Option<Port
     }
 }
 
+/// Maps a doze [`PortGroup`] to its static CLAP port-type string.
 pub fn port_group_as_clap(pg: &PortGroup) -> &'static CStr {
     match pg {
         PortGroup::Mono => CLAP_PORT_MONO,
-        PortGroup::Left | PortGroup::Right => CLAP_PORT_MONO,
-        PortGroup::Mid | PortGroup::Side => CLAP_PORT_MONO,
-        PortGroup::Stereo | PortGroup::MidSide => CLAP_PORT_STEREO,
-        PortGroup::Surround { channel_count: _ } => CLAP_PORT_SURROUND,
-        PortGroup::Ambisonic { order: _ } => CLAP_PORT_AMBISONIC,
-        _ => CLAP_PORT_SURROUND,
+        PortGroup::Stereo => CLAP_PORT_STEREO,
+        PortGroup::Surround { .. } => CLAP_PORT_SURROUND,
+        PortGroup::Ambisonic { .. } => CLAP_PORT_AMBISONIC,
     }
 }

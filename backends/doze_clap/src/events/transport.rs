@@ -12,8 +12,7 @@ use super::ClapEventFlags;
 const BEATTIME_FACTOR: f64 = CLAP_BEATTIME_FACTOR as f64;
 const SECTIME_FACTOR: f64 = CLAP_SECTIME_FACTOR as f64;
 
-// --- CLAP → Host ---
-
+/// Converts a CLAP transport event into a doze host transport event.
 pub fn clap_transport_to_host_event(e: &clap_event_transport) -> Event<HostEvent> {
     Event {
         sample_offset: e.header.time,
@@ -58,18 +57,25 @@ fn clap_transport_to_transport_event(e: &clap_event_transport) -> TransportEvent
     }
 }
 
-// --- Flags ---
-
 bitflags::bitflags! {
+    /// CLAP transport-state and capability flags.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ClapTransportFlags: u32 {
+        /// Transport is playing.
         const PLAYING              = clap_sys::events::CLAP_TRANSPORT_IS_PLAYING;
+        /// Transport is recording.
         const RECORDING            = clap_sys::events::CLAP_TRANSPORT_IS_RECORDING;
+        /// A loop region is active.
         const LOOP_ACTIVE          = clap_sys::events::CLAP_TRANSPORT_IS_LOOP_ACTIVE;
+        /// Position is within pre-roll.
         const WITHIN_PRE_ROLL      = clap_sys::events::CLAP_TRANSPORT_IS_WITHIN_PRE_ROLL;
+        /// Tempo information is present.
         const HAS_TEMPO            = clap_sys::events::CLAP_TRANSPORT_HAS_TEMPO;
+        /// Beats timeline is present.
         const HAS_BEATS_TIMELINE   = clap_sys::events::CLAP_TRANSPORT_HAS_BEATS_TIMELINE;
+        /// Seconds timeline is present.
         const HAS_SECONDS_TIMELINE = clap_sys::events::CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
+        /// Time signature is present.
         const HAS_TIME_SIGNATURE   = clap_sys::events::CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
     }
 }

@@ -4,7 +4,7 @@ use std::{
     marker::PhantomData,
 };
 
-use doze_common::{collections::HashMap, identifier::StrongIdentifier};
+use doze_common::collections::HashMap;
 
 use crate::{
     PluginApi,
@@ -12,9 +12,11 @@ use crate::{
     process::{Process, Status},
 };
 
+/// Host-facing plugin metadata.
 pub mod descriptor;
 pub use descriptor::PluginDescriptor;
 
+/// Plugin capability/feature tags used for host categorization.
 pub mod feature;
 pub use feature::PluginFeature;
 
@@ -48,6 +50,13 @@ pub trait Plugin: Any + Send + Sync + 'static {
 
     /// Main thread callback for non-real-time work (UI updates, state persistence, etc.).
     fn on_main_thread(&mut self) {}
+
+    /// Main-thread parameter write. `value` is plain (un-normalized); the
+    /// adapter converts from the host's normalized form. Returns true if the
+    /// write was applied. Defaults to rejecting, for plugins with no parameters.
+    fn set_param(&mut self, _index: usize, _value: f64) -> bool {
+        false
+    }
 }
 
 /// Registry of extensions by their type ID.
@@ -112,8 +121,4 @@ pub struct Entity {
     /// Must remain stable across the entire plugin session.
     /// The host caches this index for performance, so changing it invalidates host state.
     pub index: usize,
-    /// Stable symbolic identifier (e.g., "gain", "output_main").
-    ///
-    /// Used by the host to remember this entity across sessions.
-    pub identifier: StrongIdentifier,
 }
