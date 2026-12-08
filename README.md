@@ -4,7 +4,11 @@
 
 A lightweight Rust framework for building audio plugins. Write plugin logic once and export to any supported format.
 
-Currently supports **CLAP** to a minimal working standard. VST3 and a first-party DSP crate are planned.
+Currently supports **CLAP** and **VST3**.
+
+`doze` is a library-only workspace. Binaries, example plugins, and the agent
+tooling live in the sibling [`daze`](../daze) repository, which builds on
+`doze` via path dependencies.
 
 ## Design Goals
 
@@ -17,27 +21,36 @@ Currently supports **CLAP** to a minimal working standard. VST3 and a first-part
 
 | Crate | Description |
 |---|---|
-| [`doze_plugin`](crates/doze_plugin) | Middleware plugin API |
+| [`doze`](.) | Facade re-exporting `doze_plugin`, `doze_common`, and enabled backends |
+| [`doze_plugin`](crates/doze_plugin) | Format-neutral plugin API |
+| [`doze_graph`](crates/doze_graph) | RT-safe audio graph |
+| [`doze_host`](crates/doze_host) | Format-neutral host API |
 | [`doze_common`](crates/doze_common) | Shared types and utilities |
 | [`doze_clap`](backends/doze_clap) | CLAP implementation |
+| [`doze_vst3`](backends/doze_vst3) | VST3 implementation |
 
 ## Getting Started
 
-The CLAP support requires the Rust nightly compiler for `min_specialization`. 
-To try a minimal working example, run the following.
+Enable the backends you need through `doze`'s features:
+
+```toml
+[dependencies]
+doze = { version = "0.1", features = ["clap", "vst3"] }
+```
+
+Minimal plugin and host examples live in [`daze`](../daze):
 
 ```sh
+cd ../daze
 cargo build -p gain --release
 ```
 
-This will build a (e.g. `libgain.so` on linux) which can be renamed to `gain.clap` and used in a compatible DAW.
-Tested with REAPER on linux.
-
-See `examples/gain` for the minimal plugin implementation.
+CLAP needs the Rust nightly compiler for `min_specialization`. See
+[`daze/examples/gain`](../daze/examples/gain) for the minimal plugin.
 
 ## Status
 
-Doze is in active early development. The API will change before 1.0.0. 
+Doze is in active early development. The API will change before 1.0.0.
 See [TODO.md](TODO.md) for what is implemented and what is planned.
 
 ## License

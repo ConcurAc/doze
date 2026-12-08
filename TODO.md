@@ -2,19 +2,23 @@
 
 ## Crates
 - [`doze_plugin`](crates/doze_plugin/TODO.md)
+- [`doze_graph`](crates/doze_graph/TODO.md)
+- [`doze_host`](crates/doze_host/TODO.md)
+- [`doze_common`](crates/doze_common/README.md)
 
-### doze_dsp
+### DSP (`doze_graph`)
 
-- [ ] processing graph base
-- [ ] compile time static pipelines
-- [ ] dynamic pipelines
+- [x] processing graph base (`doze_graph`)
+- [x] compile time static pipelines
+- [x] dynamic pipelines
 - [ ] time domain processing
 - [ ] frequency domain processing
-- [ ] sample accurate processing
-- [ ] sample accurate event updating
+- [x] sample accurate processing
+- [x] sample accurate event updating
 
 ## Backends
 - [`doze_clap`](backends/doze_clap/TODO.md)
+- [`doze_vst3`](backends/doze_vst3/TODO.md)
 
 ---
 

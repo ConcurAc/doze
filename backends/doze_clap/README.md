@@ -2,15 +2,15 @@
 
 # doze_clap
 
-To export a clap plugin, implement `doze_plugin::Entry` to on a type and pass it to macro `doze_clap::export`.
+To export a CLAP plugin, implement `doze_plugin::Entry<doze_clap::Clap>` for a type and pass it to the `doze_clap::export!` macro.
 
 ```rust
 use doze_plugin::prelude::*;
 
 struct MyEntry;
 
-impl<A: PluginApi> Entry<A> for MyEntry {
-    fn init(_path: Option<&Path>) -> Option<PluginFactoryBuilder<A>> {
+impl Entry<doze_clap::Clap> for MyEntry {
+    fn init(_path: Option<&Path>) -> Option<PluginFactoryBuilder<doze_clap::Clap>> {
         todo!();
     }
 }
@@ -21,3 +21,7 @@ doze_clap::export!(MyEntry);
 ## Status
 
 See [TODO.md](TODO.md) for what is implemented and what is planned.
+
+## License
+
+Apache License 2.0. See [`LICENSE`](../../LICENSE).
