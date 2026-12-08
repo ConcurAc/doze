@@ -1,0 +1,281 @@
+use std::{
+    cell::Cell,
+    ffi::{CStr, CString, c_char, c_void},
+    path::Path,
+    ptr::null,
+    sync::Arc,
+    thread::{self, ThreadId},
+};
+
+use clap_sys::{
+    entry::clap_plugin_entry,
+    ext::{
+        gui::CLAP_EXT_GUI,
+        log::{CLAP_EXT_LOG, clap_host_log},
+        thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check},
+    },
+    factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory},
+    host::clap_host,
+    version::CLAP_VERSION,
+};
+
+use doze_host::HostError;
+
+use super::instance::ClapInstance;
+
+/// A loaded CLAP library. Kept alive by the instances it creates; `deinit`
+/// runs once, when the last instance is dropped.
+pub struct ClapLibrary {
+    _library: libloading::Library,
+    entry: *const clap_plugin_entry,
+    pub(crate) factory: *const clap_plugin_factory,
+}
+
+// SAFETY: the library is initialised once and never mutated afterwards; the raw
+// entry/factory pointers are read-only and stay valid for the library's life.
+unsafe impl Send for ClapLibrary {}
+// SAFETY: same as above; shared access only reads the immutable pointers.
+unsafe impl Sync for ClapLibrary {}
+
+impl ClapLibrary {
+    /// Open `path` and call the CLAP entry `init` once.
+    pub fn load(path: &Path) -> Result<Arc<Self>, HostError> {
+        // SAFETY: `path` was supplied by the caller; opening a shared library
+        // is unsafe only against concurrent mutation of the file.
+        let library = unsafe { libloading::Library::new(path) }
+            .map_err(|e| HostError::Load(e.to_string()))?;
+
+        let entry: *const clap_plugin_entry = {
+            // SAFETY: `clap_entry` is the documented CLAP entry symbol; the
+            // returned symbol is valid while `library` is alive.
+            let symbol = unsafe { library.get::<*const clap_plugin_entry>(b"clap_entry\0") }
+                .map_err(|_| HostError::Unsupported)?;
+            *symbol
+        };
+        if entry.is_null() {
+            return Err(HostError::Unsupported);
+        }
+
+        let cpath = CString::new(path.to_string_lossy().as_bytes())
+            .map_err(|_| HostError::Load("path contains NUL".into()))?;
+        // SAFETY: `entry` is a valid CLAP entry pointer (checked non-null).
+        let init = unsafe { (*entry).init }.ok_or(HostError::Init)?;
+        // SAFETY: `init` is the entry callback and `cpath` is a valid C string.
+        if !unsafe { init(cpath.as_ptr()) } {
+            return Err(HostError::Init);
+        }
+
+        // SAFETY: `entry` is a valid CLAP entry pointer.
+        let get_factory = unsafe { (*entry).get_factory }.ok_or(HostError::Unsupported)?;
+        // SAFETY: `get_factory` is the entry callback and `CLAP_PLUGIN_FACTORY_ID`
+        // is a static C string.
+        let factory = unsafe { get_factory(CLAP_PLUGIN_FACTORY_ID.as_ptr()) };
+        if factory.is_null() {
+            // SAFETY: `entry` is valid; `init` succeeded above so `deinit` is
+            // legal to call.
+            unsafe {
+                if let Some(deinit) = (*entry).deinit {
+                    deinit();
+                }
+            }
+            return Err(HostError::Unsupported);
+        }
+
+        Ok(Arc::new(Self {
+            _library: library,
+            entry,
+            factory: factory as *const clap_plugin_factory,
+        }))
+    }
+
+    /// Create, validate and activate the first plugin descriptor.
+    pub fn instantiate(
+        self: &Arc<Self>,
+        sample_rate: f64,
+        channels: usize,
+        frames: usize,
+    ) -> Result<ClapInstance, HostError> {
+        ClapInstance::create(self.clone(), sample_rate, channels, frames)
+    }
+}
+
+impl Drop for ClapLibrary {
+    fn drop(&mut self) {
+        // SAFETY: `entry` is a valid CLAP entry pointer and `init` succeeded, so
+        // `deinit` is legal to call exactly once here.
+        unsafe {
+            if let Some(deinit) = (*self.entry).deinit {
+                deinit();
+            }
+        }
+    }
+}
+
+pub(crate) fn host_config(data: *mut c_void) -> clap_host {
+    clap_host {
+        clap_version: CLAP_VERSION,
+        host_data: data,
+        name: c"doze".as_ptr(),
+        vendor: c"doze".as_ptr(),
+        url: c"https://github.com/ConcurAc/doze".as_ptr(),
+        version: c"0.1.0".as_ptr(),
+        get_extension: Some(host_get_extension),
+        request_restart: Some(host_noop),
+        request_process: Some(host_noop),
+        request_callback: Some(host_noop),
+    }
+}
+
+/// Per-instance host state reachable from the CLAP host callbacks.
+pub(crate) struct HostData {
+    main_thread: ThreadId,
+    audio_thread: Cell<Option<ThreadId>>,
+}
+
+impl HostData {
+    pub(crate) fn new() -> Self {
+        Self {
+            main_thread: thread::current().id(),
+            audio_thread: Cell::new(None),
+        }
+    }
+
+    /// Record the first thread that renders this instance as the audio thread.
+    pub(crate) fn mark_audio_thread(&self) {
+        self.audio_thread.set(Some(thread::current().id()));
+    }
+}
+
+/// Recover the [`HostData`] stored in a host's `host_data`.
+///
+/// # Safety
+/// `host` must be a valid `clap_host` whose `host_data` points to a live
+/// `HostData` for `'a`.
+unsafe fn host_data<'a>(host: *const clap_host) -> Option<&'a HostData> {
+    // SAFETY: `host` is valid per the caller contract; `as_ref` handles null,
+    // and `host_data` points to a live `HostData`.
+    unsafe { ((*host).host_data as *const HostData).as_ref() }
+}
+
+static HOST_LOG: clap_host_log = clap_host_log {
+    log: Some(host_log),
+};
+
+static HOST_THREAD_CHECK: clap_host_thread_check = clap_host_thread_check {
+    is_main_thread: Some(is_main_thread),
+    is_audio_thread: Some(is_audio_thread),
+};
+
+/// `clap_host.get_extension` callback; returns doze's host extension vtables.
+///
+/// # Safety
+/// `_host` is unused; `extension_id` must be null or a valid NUL-terminated C
+/// string.
+unsafe extern "C" fn host_get_extension(
+    _host: *const clap_host,
+    extension_id: *const c_char,
+) -> *const c_void {
+    if extension_id.is_null() {
+        return null();
+    }
+    // SAFETY: `extension_id` is non-null and a valid NUL-terminated string.
+    let id = unsafe { CStr::from_ptr(extension_id) };
+    if id == CLAP_EXT_LOG {
+        return &HOST_LOG as *const _ as *const c_void;
+    }
+    if id == CLAP_EXT_THREAD_CHECK {
+        return &HOST_THREAD_CHECK as *const _ as *const c_void;
+    }
+    if id == CLAP_EXT_GUI {
+        return &super::gui::HOST_GUI as *const _ as *const c_void;
+    }
+    null()
+}
+
+/// `clap_host_log.log` callback; prints plugin log messages.
+///
+/// # Safety
+/// `msg` must be null or a valid NUL-terminated C string.
+unsafe extern "C" fn host_log(
+    _host: *const clap_host,
+    severity: i32,
+    msg: *const c_char,
+) {
+    if msg.is_null() {
+        return;
+    }
+    let level = match severity {
+        clap_sys::ext::log::CLAP_LOG_DEBUG => "debug",
+        clap_sys::ext::log::CLAP_LOG_INFO => "info",
+        clap_sys::ext::log::CLAP_LOG_WARNING => "warn",
+        clap_sys::ext::log::CLAP_LOG_ERROR => "error",
+        clap_sys::ext::log::CLAP_LOG_FATAL => "fatal",
+        _ => "log",
+    };
+    // SAFETY: `msg` is non-null and a valid NUL-terminated string.
+    let msg = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
+    eprintln!("[clap:{level}] {msg}");
+}
+
+/// `clap_host_thread_check.is_main_thread` callback.
+///
+/// # Safety
+/// `host` must be a valid `clap_host` with `HostData` in `host_data`.
+unsafe extern "C" fn is_main_thread(host: *const clap_host) -> bool {
+    // SAFETY: `host` is valid per the caller contract.
+    unsafe { host_data(host) }.is_some_and(|d| d.main_thread == thread::current().id())
+}
+
+/// `clap_host_thread_check.is_audio_thread` callback.
+///
+/// # Safety
+/// `host` must be a valid `clap_host` with `HostData` in `host_data`.
+unsafe extern "C" fn is_audio_thread(host: *const clap_host) -> bool {
+    // SAFETY: `host` is valid per the caller contract.
+    unsafe { host_data(host) }
+        .is_some_and(|d| d.audio_thread.get() == Some(thread::current().id()))
+}
+
+/// No-op `clap_host` callback used for the request-* hooks.
+///
+/// # Safety
+/// `_host` is unused; any pointer is accepted.
+unsafe extern "C" fn host_noop(_host: *const clap_host) {}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CString;
+
+    use super::*;
+
+    fn host_with(data: *mut c_void) -> clap_host {
+        host_config(data)
+    }
+
+    fn get(host: &clap_host, id: &std::ffi::CStr) -> *const c_void {
+        // SAFETY: `host` is a live host struct and `id` is a valid C string.
+        unsafe { host.get_extension.unwrap()(host, id.as_ptr()) }
+    }
+
+    #[test]
+    fn exposes_log_and_thread_check_only() {
+        let host = host_with(std::ptr::null_mut());
+        assert!(!get(&host, CLAP_EXT_LOG).is_null());
+        assert!(!get(&host, CLAP_EXT_THREAD_CHECK).is_null());
+        let other = CString::new("clap.nope").unwrap();
+        assert!(get(&host, &other).is_null());
+    }
+
+    #[test]
+    fn thread_check_tracks_main_and_audio_threads() {
+        let data = Box::new(HostData::new());
+        let host = host_with(&*data as *const HostData as *mut c_void);
+        let check = unsafe { &*(get(&host, CLAP_EXT_THREAD_CHECK) as *const clap_host_thread_check) };
+
+        assert!(unsafe { check.is_main_thread.unwrap()(&host) });
+        assert!(!unsafe { check.is_audio_thread.unwrap()(&host) });
+
+        data.mark_audio_thread();
+        assert!(unsafe { check.is_audio_thread.unwrap()(&host) });
+    }
+}

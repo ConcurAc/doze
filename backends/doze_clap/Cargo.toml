@@ -12,8 +12,19 @@ readme = "README.md"
 [dependencies]
 doze_common = { workspace = true, features = [ "std" ] }
 doze_plugin = { workspace = true }
+doze_host = { workspace = true, optional = true }
+doze_graph = { workspace = true, optional = true }
 
 clap-sys = "0.5.0"
+libloading = { version = "0.8", optional = true }
 
 bitflags = "2.11"
 parking_lot = "0.12"
+
+[features]
+default = []
+host = [ "dep:doze_host", "dep:doze_graph", "dep:libloading" ]
+
+[[test]]
+name = "host_artifact"
+required-features = [ "host" ]
