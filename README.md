@@ -34,7 +34,7 @@ Enable the backends you need through `doze`'s features:
 
 ```toml
 [dependencies]
-doze = { version = "0.1", features = ["clap", "vst3"] }
+doze = { version = "0.2", features = ["clap", "vst3"] }
 ```
 
 ## Status

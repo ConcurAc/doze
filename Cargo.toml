@@ -25,15 +25,15 @@ members = [
 authors = ["Connor Davis <connor@scequ.com>"]
 repository = "https://github.com/ConcurAc/doze"
 license = "Apache-2.0"
-version = "0.1.0"
+version = "0.2.0"
 
 [workspace.dependencies]
-doze_common = { path = "crates/doze_common", version = "0.1" }
-doze_plugin = { path = "crates/doze_plugin", version = "0.1" }
-doze_graph = { path = "crates/doze_graph", version = "0.1" }
-doze_host = { path = "crates/doze_host", version = "0.1" }
-doze_clap = { path = "backends/doze_clap", version = "0.1" }
-doze_vst3 = { path = "backends/doze_vst3", version = "0.1" }
+doze_common = { path = "crates/doze_common", version = "0.2" }
+doze_plugin = { path = "crates/doze_plugin", version = "0.2" }
+doze_graph = { path = "crates/doze_graph", version = "0.2" }
+doze_host = { path = "crates/doze_host", version = "0.2" }
+doze_clap = { path = "backends/doze_clap", version = "0.2" }
+doze_vst3 = { path = "backends/doze_vst3", version = "0.2" }
 
 [features]
 clap = ["dep:doze_clap"]
