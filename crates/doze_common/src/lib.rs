@@ -29,10 +29,14 @@ pub mod collections;
 /// MIDI 1.0 status-byte constants (inlined, `no_std`-safe).
 pub mod midi;
 
+/// Window types shared by the plugin and host seams.
+pub mod window;
+
 /// Commonly used items.
 pub mod prelude {
     pub use crate::{
         io::{self, Reader, ReaderExt, Writer, WriterExt},
-        sample::{Primitive, PrimitiveCast, Sample},
+        sample::{Primitive, PrimitiveCast, Sample, SampleFormat, SampleFormatOf},
+        window::{GuiResizeHints, WindowApi, WindowHandle},
     };
 }

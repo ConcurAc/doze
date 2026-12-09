@@ -29,3 +29,26 @@ impl<T: AddSelf + SubSelf + MulSelf + DivSelf> OpsSelf for T {}
 /// An audio sample: a primitive, `Pod` numeric type with in-place arithmetic.
 pub trait Sample: Primitive + OpsSelf + Pod {}
 impl<T: Primitive + OpsSelf + Pod> Sample for T {}
+
+/// Sample format a bus carries for the current block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleFormat {
+    /// 32-bit floating point samples.
+    F32,
+    /// 64-bit floating point samples.
+    F64,
+}
+
+/// A floating-point [`Sample`] with a known bus format.
+pub trait SampleFormatOf: Sample {
+    /// The format this sample type produces.
+    const FORMAT: SampleFormat;
+}
+
+impl SampleFormatOf for f32 {
+    const FORMAT: SampleFormat = SampleFormat::F32;
+}
+
+impl SampleFormatOf for f64 {
+    const FORMAT: SampleFormat = SampleFormat::F64;
+}

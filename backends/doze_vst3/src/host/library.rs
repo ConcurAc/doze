@@ -20,6 +20,7 @@ use vst3::Steinberg::{
 };
 use vst3::ComPtr;
 
+use doze_common::sample::SampleFormat;
 use doze_host::{GuiHost, HostCallbacks, HostError, HostOptions, PluginDescriptor};
 
 use super::instance::Vst3Instance;
@@ -199,19 +200,31 @@ impl Vst3Library {
         self.options.get().copied().unwrap_or_default()
     }
 
-    /// Create, initialize and activate the first class.
+    /// Create, initialize and activate the first class at `f32`.
     pub fn instantiate(
         self: &Arc<Self>,
         sample_rate: f64,
         channels: usize,
         frames: usize,
     ) -> Result<Vst3Instance, HostError> {
-        self.instantiate_class(sample_rate, channels, frames, 0)
+        self.instantiate_class_with(SampleFormat::F32, sample_rate, channels, frames, 0)
     }
 
-    /// Create, initialize and activate the class at `class`.
+    /// Create, initialize and activate the class at `class` at `f32`.
     pub fn instantiate_class(
         self: &Arc<Self>,
+        sample_rate: f64,
+        channels: usize,
+        frames: usize,
+        class: usize,
+    ) -> Result<Vst3Instance, HostError> {
+        self.instantiate_class_with(SampleFormat::F32, sample_rate, channels, frames, class)
+    }
+
+    /// Create, initialize and activate a class at the given sample format.
+    pub(crate) fn instantiate_class_with(
+        self: &Arc<Self>,
+        format: SampleFormat,
         sample_rate: f64,
         channels: usize,
         frames: usize,
@@ -223,6 +236,7 @@ impl Vst3Library {
             sample_rate,
             channels,
             frames,
+            format,
             component_cid,
             controller_cid,
         )

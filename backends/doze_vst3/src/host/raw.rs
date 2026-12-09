@@ -31,6 +31,7 @@ use vst3::Steinberg::{
 use vst3::{Class, ComPtr, ComWrapper};
 
 use doze_host::{GuiHost, HostError, HostOptions, ParamEventQueue, WindowApi, WindowHandle};
+use doze_common::sample::SampleFormat;
 
 use super::frame::Vst3PlugFrame;
 use super::handler::HostComponentHandler;
@@ -78,6 +79,7 @@ impl RawVst3Plugin {
         sample_rate: f64,
         channels: usize,
         frames: usize,
+        format: SampleFormat,
         component_cid: TUID,
         controller_cid: TUID,
     ) -> Result<Arc<Self>, HostError> {
@@ -164,7 +166,10 @@ impl RawVst3Plugin {
         let activation = (|| -> Result<(), HostError> {
             let mut setup = ProcessSetup {
                 processMode: ProcessModes_::kRealtime as i32,
-                symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+                symbolicSampleSize: match format {
+                    SampleFormat::F32 => SymbolicSampleSizes_::kSample32,
+                    SampleFormat::F64 => SymbolicSampleSizes_::kSample64,
+                } as i32,
                 maxSamplesPerBlock: frames as i32,
                 sampleRate: sample_rate,
             };
@@ -796,8 +801,16 @@ mod tests {
         };
         let library = Vst3Library::load(std::path::Path::new(&path)).unwrap();
         let (component_cid, controller_cid) = library.class_pair(0).unwrap();
-        let plugin =
-            RawVst3Plugin::create(library, 48_000.0, 2, 512, component_cid, controller_cid).unwrap();
+        let plugin = RawVst3Plugin::create(
+            library,
+            48_000.0,
+            2,
+            512,
+            doze_common::sample::SampleFormat::F32,
+            component_cid,
+            controller_cid,
+        )
+        .unwrap();
         let count = plugin.param_count();
         if count == 0 {
             return;

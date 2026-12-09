@@ -3,6 +3,8 @@ use doze_common::{
     sample::Sample,
 };
 
+pub use doze_common::sample::SampleFormat;
+
 use crate::events::{Event, EventSender, HostEvent, PluginEvent};
 
 const MAX_CONSTANT_CHANNEL: usize = 64;
@@ -97,15 +99,6 @@ pub enum Status {
     /// The host may stop calling `process()` or log the error.
     /// This status indicates the plugin is in an error state.
     Error,
-}
-
-/// Sample format a bus carries for the current block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SampleFormat {
-    /// 32-bit floating point samples.
-    F32,
-    /// 64-bit floating point samples.
-    F64,
 }
 
 /// Trait for accessing audio input or output buses.

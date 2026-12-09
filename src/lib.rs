@@ -16,7 +16,8 @@ pub use doze_vst3 as vst3;
 
 pub mod prelude {
     pub use doze_common::prelude::{
-        Primitive, PrimitiveCast, Reader, ReaderExt, Sample, Writer, WriterExt, io,
+        GuiResizeHints, Primitive, PrimitiveCast, Reader, ReaderExt, Sample, SampleFormat,
+        SampleFormatOf, WindowApi, WindowHandle, Writer, WriterExt, io,
     };
 
     #[cfg(feature = "graph")]
@@ -27,19 +28,19 @@ pub mod prelude {
     #[cfg(feature = "plugin")]
     pub use doze_plugin::prelude::{
         AudioBuffer, AudioPortDescriptor, AudioPortFlags, AudioPorts, AudioPortsActivation,
-        EditSink, Entry, Event, EventFlags, Gui, GuiBackend, GuiResizeHints, HostEvent,
-        HostMidiEvent, HostParamEvent, IntoPayload, Latency, MidiNote, NoteContext, NoteDialects,
-        NoteExpression, NotePortDescriptor, NotePorts, Param, ParamFlags, ParamGroup,
-        ParamInterpolation, ParamRange, ParamUnit, ParamValue, Params, Path, Plugin, PluginApi,
-        PluginBuilder, PluginDescriptor, PluginEvent, PluginFactoryBuilder, PluginFeature,
-        PluginMidiEvent, PluginParamEvent, PortDirection, PortGroup, Process, Render, RenderMode,
-        SampleFormat, State, StateContext, StateContextType, Status, Tail, WindowApi, WindowHandle,
+        EditSink, Entry, Event, EventFlags, Gui, GuiBackend, HostEvent, HostMidiEvent,
+        HostParamEvent, IntoPayload, Latency, MidiNote, NoteContext, NoteDialects, NoteExpression,
+        NotePortDescriptor, NotePorts, Param, ParamFlags, ParamGroup, ParamInterpolation,
+        ParamRange, ParamUnit, ParamValue, Params, Path, Plugin, PluginApi, PluginBuilder,
+        PluginDescriptor, PluginEvent, PluginFactoryBuilder, PluginFeature, PluginMidiEvent,
+        PluginParamEvent, PortDirection, PortGroup, Process, Render, RenderMode, State,
+        StateContext, StateContextType, Status, Tail,
     };
 
     #[cfg(feature = "host")]
     pub use doze_host::prelude::{
-        GuiHost, HostApi, HostCallbacks, HostError, HostGui, HostOptions, HostParams, HostState,
-        LogLevel, ParamEvent, ParamEventQueue, ParamId, ParamInfo, discovery,
+        GuiHost, HostApi, HostApiF32, HostApiF64, HostCallbacks, HostError, HostGui, HostOptions,
+        HostParams, HostState, LogLevel, ParamEvent, ParamEventQueue, ParamId, ParamInfo, discovery,
     };
 
     #[cfg(feature = "clap")]

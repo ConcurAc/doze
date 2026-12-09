@@ -65,9 +65,21 @@ struct FakeNode {
     channels: usize,
 }
 
+/// Compile-check: host seam admits a backend whose node processes `f32`.
+#[allow(dead_code)]
+fn f32_node_is_a_valid_choice<A: HostApi + doze_host::HostApiF32>()
+where
+    A::Node<f32>: doze_graph::Node<f32>,
+{
+}
+
 /// Compile-check: the host seam admits a backend whose node processes `f64`.
 #[allow(dead_code)]
-fn f64_sample_is_a_valid_choice<A: HostApi<Sample = f64>>() {}
+fn f64_node_is_a_valid_choice<A: HostApi + doze_host::HostApiF64>()
+where
+    A::Node<f64>: doze_graph::Node<f64>,
+{
+}
 
 impl doze_graph::Node<f32> for FakeNode {
     fn process(&mut self, input: Block<'_, f32>, output: BlockMut<'_, f32>) {
@@ -106,12 +118,11 @@ impl HostApi for Fake {
     type Gui = FakeGui;
     type Params = FakeParams;
     type State = FakeState;
-    type Sample = f32;
-    type Node = FakeNode;
+    type Node<S: doze_common::sample::SampleFormatOf> = FakeNode;
     fn load(_p: &Path) -> Result<Self::Library, HostError> {
         Ok(FakeLib)
     }
-    fn instantiate(
+    fn instantiate<S: doze_common::sample::SampleFormatOf>(
         _l: &Self::Library,
         _sr: f64,
         channels: usize,
@@ -119,7 +130,7 @@ impl HostApi for Fake {
     ) -> Result<Self::Instance, HostError> {
         Ok(FakeInst { channels })
     }
-    fn instantiate_class(
+    fn instantiate_class<S: doze_common::sample::SampleFormatOf>(
         _l: &Self::Library,
         _sr: f64,
         channels: usize,
@@ -152,19 +163,21 @@ impl HostApi for Fake {
             data: std::cell::RefCell::new(vec![1, 2, 3]),
         })
     }
-    fn node(i: Self::Instance) -> Self::Node {
+    fn node<S: doze_common::sample::SampleFormatOf>(i: Self::Instance) -> Self::Node<S> {
         FakeNode {
             channels: i.channels,
         }
     }
 }
 
+impl doze_host::HostApiF32 for Fake {}
+
 #[test]
 fn host_api_wires_library_instance_node() {
     let lib = Fake::load(Path::new("x")).unwrap();
-    let inst = Fake::instantiate(&lib, 48_000.0, 2, 512).unwrap();
+    let inst = Fake::instantiate::<f32>(&lib, 48_000.0, 2, 512).unwrap();
     assert!(Fake::gui(&inst).is_some());
-    let node = Fake::node(inst);
+    let node = Fake::node::<f32>(inst);
     assert_eq!(node.latency(), 0);
 }
 
@@ -206,7 +219,7 @@ fn scan_finds_matching_entries_recursively() {
 #[test]
 fn host_state_round_trips() {
     let lib = Fake::load(Path::new("x")).unwrap();
-    let inst = Fake::instantiate(&lib, 48_000.0, 2, 512).unwrap();
+    let inst = Fake::instantiate::<f32>(&lib, 48_000.0, 2, 512).unwrap();
     let state = Fake::state(&inst).unwrap();
     assert_eq!(state.save().as_deref(), Some(&[1, 2, 3][..]));
     assert!(state.load(&[9, 8]));
@@ -216,7 +229,7 @@ fn host_state_round_trips() {
 #[test]
 fn host_params_get_set_and_normalize() {
     let lib = Fake::load(Path::new("x")).unwrap();
-    let inst = Fake::instantiate(&lib, 48_000.0, 2, 512).unwrap();
+    let inst = Fake::instantiate::<f32>(&lib, 48_000.0, 2, 512).unwrap();
     let params = Fake::params(&inst).unwrap();
     assert_eq!(params.count(), 1);
     let info = params.info(0).unwrap();

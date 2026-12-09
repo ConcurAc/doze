@@ -15,10 +15,11 @@ mod options;
 mod params;
 mod queue;
 mod state;
+mod timer;
 mod window;
 
 /// The plugin-format seam implemented by each backend crate.
-pub use api::HostApi;
+pub use api::{HostApi, HostApiF32, HostApiF64};
 /// Sink for plugin → host requests (restart/process/callback) and logs.
 pub use callbacks::HostCallbacks;
 /// Host-provided `log` extension level.
@@ -38,14 +39,19 @@ pub use state::HostState;
 /// Host-side window handle and the GUI the host drives.
 pub use window::{GuiHost, GuiResizeHints, HostGui, WindowApi, WindowHandle};
 
+/// Main-thread pump for plugin timer callbacks.
+pub use timer::{TimerPump, pump_timers};
+
 /// Everything a format-agnostic host needs.
 ///
-/// Names shared with the plugin and graph preludes stay at the crate root:
-/// `WindowApi`, `WindowHandle`, `GuiResizeHints`, `PluginDescriptor`,
-/// `ParamFlags`, `Block`, `BlockMut`, `Node`, and `Path`.
+/// Names that differ from the plugin and graph preludes stay at the crate root:
+/// `PluginDescriptor`, `ParamFlags`, `Block`, `BlockMut`, `Node`, and `Path`.
 pub mod prelude {
-    /// Host-side GUI request sink and error type from this crate.
-    pub use crate::{GuiHost, HostApi, HostCallbacks, HostError, HostGui, HostOptions, LogLevel};
+    /// Host-side GUI request sink, window handle, and error type from this crate.
+    pub use crate::{
+        GuiHost, GuiResizeHints, HostApi, HostApiF32, HostApiF64, HostCallbacks, HostError, HostGui,
+        HostOptions, LogLevel, WindowApi, WindowHandle,
+    };
     /// Plugin metadata and directory scanning.
     pub use crate::discovery;
     /// Parameter access from this crate.

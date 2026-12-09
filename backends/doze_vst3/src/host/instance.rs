@@ -19,6 +19,7 @@ use super::state::Vst3State;
 /// A loaded, activated VST3 plugin instance.
 pub struct Vst3Instance {
     inner: Arc<RawVst3Plugin>,
+    format: doze_common::sample::SampleFormat,
 }
 
 impl Vst3Instance {
@@ -27,6 +28,7 @@ impl Vst3Instance {
         sample_rate: f64,
         channels: usize,
         frames: usize,
+        format: doze_common::sample::SampleFormat,
         component_cid: TUID,
         controller_cid: TUID,
     ) -> Result<Self, HostError> {
@@ -39,10 +41,17 @@ impl Vst3Instance {
                 sample_rate,
                 channels,
                 frames,
+                format,
                 component_cid,
                 controller_cid,
             )?,
+            format,
         })
+    }
+
+    /// The sample format this instance was activated for.
+    pub fn sample_format(&self) -> doze_common::sample::SampleFormat {
+        self.format
     }
 
     /// The instance's validated channel count.

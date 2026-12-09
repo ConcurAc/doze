@@ -7,9 +7,11 @@
 
 use std::ptr::null_mut;
 
+use doze_common::sample::{SampleFormat, SampleFormatOf};
 use doze_graph::{Block, BlockMut, Node};
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, IParameterChanges, ProcessData, ProcessModes_, SymbolicSampleSizes_,
+    AudioBusBuffers, AudioBusBuffers__type0, IParameterChanges, ProcessData, ProcessModes_,
+    SymbolicSampleSizes_,
 };
 use vst3::ComWrapper;
 
@@ -17,10 +19,12 @@ use super::instance::Vst3Instance;
 use super::param_changes::HostParamChanges;
 
 /// A loaded, activated VST3 plugin instance.
-pub struct Vst3Node {
+///
+/// `S` is the sample type the instance was activated for (`f32` or `f64`).
+pub struct Vst3Node<S = f32> {
     instance: Vst3Instance,
-    input_ptrs: Vec<*mut f32>,
-    output_ptrs: Vec<*mut f32>,
+    input_ptrs: Vec<*mut S>,
+    output_ptrs: Vec<*mut S>,
     in_changes: ComWrapper<HostParamChanges>,
     out_changes: ComWrapper<HostParamChanges>,
     // Reused drain buffer so the audio thread never allocates per block.
@@ -34,11 +38,39 @@ pub struct Vst3Node {
 // SAFETY: `Vst3Node` owns its instance and only stores pointers into its own
 // buffers; moving it across threads does not move the plugin.
 #[allow(unsafe_code)]
-unsafe impl Send for Vst3Node {}
+unsafe impl<S> Send for Vst3Node<S> {}
 
-impl Vst3Node {
+fn symbolic(format: SampleFormat) -> i32 {
+    match format {
+        SampleFormat::F32 => SymbolicSampleSizes_::kSample32 as i32,
+        SampleFormat::F64 => SymbolicSampleSizes_::kSample64 as i32,
+    }
+}
+
+fn bus<S: SampleFormatOf>(num_channels: i32, channel_buffers: *mut *mut S) -> AudioBusBuffers {
+    let __field0 = match S::FORMAT {
+        SampleFormat::F32 => AudioBusBuffers__type0 {
+            channelBuffers32: channel_buffers as *mut *mut f32,
+        },
+        SampleFormat::F64 => AudioBusBuffers__type0 {
+            channelBuffers64: channel_buffers as *mut *mut f64,
+        },
+    };
+    AudioBusBuffers {
+        numChannels: num_channels,
+        silenceFlags: 0,
+        __field0,
+    }
+}
+
+impl<S: SampleFormatOf> Vst3Node<S> {
     /// Wrap an activated instance.
     pub fn new(instance: Vst3Instance) -> Self {
+        assert_eq!(
+            instance.sample_format(),
+            S::FORMAT,
+            "Vst3Node sample type must match the instance's activated format"
+        );
         let channels = instance.channels();
         let param_count = instance.param_count();
         // One point per parameter is enough for host sets (they merge);
@@ -68,8 +100,8 @@ impl Vst3Node {
     }
 }
 
-impl Node<f32> for Vst3Node {
-    fn process(&mut self, input: Block<'_, f32>, mut output: BlockMut<'_, f32>) {
+impl<S: SampleFormatOf> Node<S> for Vst3Node<S> {
+    fn process(&mut self, input: Block<'_, S>, mut output: BlockMut<'_, S>) {
         let channels = self.instance.channels();
         let frames = input.frames().min(output.frames());
         if frames == 0 {
@@ -77,7 +109,7 @@ impl Node<f32> for Vst3Node {
         }
         for c in 0..channels {
             let Some(src) = input.channel(c) else { return };
-            self.input_ptrs[c] = src.as_ptr() as *mut f32;
+            self.input_ptrs[c] = src.as_ptr() as *mut S;
             let Some(dst) = output.channel_mut(c) else {
                 return;
             };
@@ -93,24 +125,12 @@ impl Node<f32> for Vst3Node {
         }
         self.out_changes.reset();
 
-        let mut in_bus = AudioBusBuffers {
-            numChannels: channels as i32,
-            silenceFlags: 0,
-            __field0: vst3::Steinberg::Vst::AudioBusBuffers__type0 {
-                channelBuffers32: self.input_ptrs.as_mut_ptr(),
-            },
-        };
-        let mut out_bus = AudioBusBuffers {
-            numChannels: channels as i32,
-            silenceFlags: 0,
-            __field0: vst3::Steinberg::Vst::AudioBusBuffers__type0 {
-                channelBuffers32: self.output_ptrs.as_mut_ptr(),
-            },
-        };
+        let mut in_bus = bus::<S>(channels as i32, self.input_ptrs.as_mut_ptr());
+        let mut out_bus = bus::<S>(channels as i32, self.output_ptrs.as_mut_ptr());
 
         let mut data = ProcessData {
             processMode: ProcessModes_::kRealtime as i32,
-            symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+            symbolicSampleSize: symbolic(S::FORMAT),
             numSamples: frames as i32,
             numInputs: 1,
             numOutputs: 1,

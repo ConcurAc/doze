@@ -24,6 +24,7 @@ pub use state::Vst3State;
 
 use std::{path::Path, sync::Arc};
 
+use doze_common::sample::SampleFormatOf;
 use doze_host::HostError;
 
 use crate::Vst3;
@@ -36,21 +37,20 @@ impl doze_host::HostApi for Vst3 {
     type Gui = Vst3Gui;
     type Params = Vst3Params;
     type State = Vst3State;
-    type Sample = f32;
-    type Node = Vst3Node;
+    type Node<S: doze_common::sample::SampleFormatOf> = Vst3Node<S>;
 
     fn load(path: &Path) -> Result<Self::Library, HostError> {
         Vst3Library::load(path)
     }
 
-    fn instantiate_class(
+    fn instantiate_class<S: SampleFormatOf>(
         library: &Self::Library,
         sample_rate: f64,
         channels: usize,
         frames: usize,
         class: usize,
     ) -> Result<Self::Instance, HostError> {
-        library.instantiate_class(sample_rate, channels, frames, class)
+        library.instantiate_class_with(S::FORMAT, sample_rate, channels, frames, class)
     }
 
     fn descriptors(library: &Self::Library) -> Vec<doze_host::PluginDescriptor> {
@@ -69,7 +69,7 @@ impl doze_host::HostApi for Vst3 {
         instance.state()
     }
 
-    fn node(instance: Self::Instance) -> Self::Node {
+    fn node<S: SampleFormatOf>(instance: Self::Instance) -> Self::Node<S> {
         Vst3Node::new(instance)
     }
 
@@ -79,5 +79,28 @@ impl doze_host::HostApi for Vst3 {
 
     fn set_host_callbacks(library: &Self::Library, callbacks: Arc<dyn doze_host::HostCallbacks>) {
         library.set_callbacks(callbacks);
+    }
+}
+
+impl doze_host::HostApiF32 for Vst3 {}
+impl doze_host::HostApiF64 for Vst3 {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vst3_exposes_f32_and_f64_nodes() {
+        fn node_accepts<S: SampleFormatOf, N: doze_graph::Node<S>>() {}
+        node_accepts::<f32, <Vst3 as doze_host::HostApi>::Node<f32>>();
+        node_accepts::<f64, <Vst3 as doze_host::HostApi>::Node<f64>>();
+    }
+
+    #[test]
+    fn vst3_is_f32_and_f64_capable() {
+        fn f32_capable<A: doze_host::HostApiF32>() {}
+        fn f64_capable<A: doze_host::HostApiF64>() {}
+        f32_capable::<Vst3>();
+        f64_capable::<Vst3>();
     }
 }

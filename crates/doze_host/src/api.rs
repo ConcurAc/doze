@@ -36,27 +36,25 @@ pub trait HostApi: Sized {
     type Params: HostParams;
     /// The plugin's serializable state.
     type State: HostState;
-    /// Sample type this backend's node processes (`f32` or `f64`).
-    type Sample: doze_common::sample::Sample;
-    /// A [`doze_graph::Node`] that drives this instance at [`Self::Sample`].
-    type Node: doze_graph::Node<Self::Sample>;
+    /// A [`doze_graph::Node`] that drives this instance at sample type `S`.
+    type Node<S: doze_common::sample::SampleFormatOf>;
 
     /// Open a library and run the format's one-time entry `init`.
     fn load(path: &Path) -> Result<Self::Library, HostError>;
 
-    /// Create, validate and activate the first class in `library`.
-    fn instantiate(
+    /// Create, validate and activate the first class in `library` at `S`.
+    fn instantiate<S: doze_common::sample::SampleFormatOf>(
         library: &Self::Library,
         sample_rate: f64,
         channels: usize,
         frames: usize,
     ) -> Result<Self::Instance, HostError> {
-        Self::instantiate_class(library, sample_rate, channels, frames, 0)
+        Self::instantiate_class::<S>(library, sample_rate, channels, frames, 0)
     }
 
-    /// Create, validate and activate the class at `class`, matching the order
-    /// of [`descriptors`](Self::descriptors).
-    fn instantiate_class(
+    /// Create, validate and activate the class at `class` at `S`, matching the
+    /// order of [`descriptors`](Self::descriptors).
+    fn instantiate_class<S: doze_common::sample::SampleFormatOf>(
         library: &Self::Library,
         sample_rate: f64,
         channels: usize,
@@ -76,8 +74,10 @@ pub trait HostApi: Sized {
     /// The instance's state handle, if the plugin can save or load state.
     fn state(instance: &Self::Instance) -> Option<Self::State>;
 
-    /// Wrap an activated instance as a graph node.
-    fn node(instance: Self::Instance) -> Self::Node;
+    /// Wrap an activated instance as a graph node at sample type `S`.
+    fn node<S: doze_common::sample::SampleFormatOf>(
+        instance: Self::Instance,
+    ) -> Self::Node<S>;
 
     /// Install the sink that receives GUI requests (resize/show/hide/close).
     /// Call once, before creating instances from `library`.
@@ -87,3 +87,15 @@ pub trait HostApi: Sized {
     /// Call once, before creating instances from `library`.
     fn set_host_callbacks(library: &Self::Library, callbacks: Arc<dyn HostCallbacks>);
 }
+
+/// Capability: this backend can instantiate and drive `f32` nodes.
+///
+/// Every backend implements it; generic host code that renders at `f32`
+/// should require `A: HostApi + HostApiF32`.
+pub trait HostApiF32: HostApi {}
+
+/// Capability: this backend can instantiate and drive `f64` nodes.
+///
+/// CLAP is `f32`-only by ABI and does not implement it; VST3 does. Generic
+/// host code that renders at `f64` should require `A: HostApi + HostApiF64`.
+pub trait HostApiF64: HostApi {}
