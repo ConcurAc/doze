@@ -2,8 +2,10 @@
 
 use std::{ffi::c_char, ptr::null_mut, sync::Arc};
 
+use doze_host::{GuiHost, HostGui, WindowApi, WindowHandle};
 use vst3::Steinberg::{
-    IPluginBaseTrait, IPluginFactoryTrait, IPlugView, IPlugViewTrait, ViewRect,
+    FIDString, IPluginBaseTrait, IPluginFactoryTrait, IPlugView, IPlugViewTrait, ViewRect,
+    kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeWaylandSurfaceID,
     kPlatformTypeX11EmbedWindowID, kResultOk,
 };
 use vst3::Steinberg::Vst::{
@@ -11,10 +13,19 @@ use vst3::Steinberg::Vst::{
 };
 use vst3::{ComPtr, ComWrapper};
 
-use doze_host::{HostGui, WindowApi, WindowHandle};
-
+use super::frame::Vst3PlugFrame;
 use super::handler::HostComponentHandler;
 use super::library::Vst3Library;
+
+/// The VST3 platform-type string matching a [`WindowApi`].
+fn platform_type(api: WindowApi) -> FIDString {
+    match api {
+        WindowApi::X11 => kPlatformTypeX11EmbedWindowID,
+        WindowApi::Wayland => kPlatformTypeWaylandSurfaceID,
+        WindowApi::Win32 => kPlatformTypeHWND,
+        WindowApi::Cocoa => kPlatformTypeNSView,
+    }
+}
 
 /// A plugin window controlled by the host.
 ///
@@ -24,6 +35,7 @@ pub struct Vst3Gui {
     _library: Arc<Vst3Library>,
     _controller: ComPtr<IEditController>,
     _handler: ComWrapper<HostComponentHandler>,
+    _frame: Option<ComWrapper<Vst3PlugFrame>>,
     view: ComPtr<IPlugView>,
 }
 
@@ -32,8 +44,12 @@ unsafe impl Send for Vst3Gui {}
 impl Vst3Gui {
     /// Create the controller and ask it for a view. `None` when the plugin
     /// exposes no GUI. Installs a [`HostComponentHandler`] so editor edits
-    /// update the controller's parameter state.
-    pub(crate) fn create(library: Arc<Vst3Library>) -> Option<Self> {
+    /// update the controller's parameter state, and, when `gui_host` is
+    /// present, an `IPlugFrame` forwarding resize requests to it.
+    pub(crate) fn create(
+        library: Arc<Vst3Library>,
+        gui_host: Option<Arc<dyn GuiHost>>,
+    ) -> Option<Self> {
         let factory = library.factory();
         let mut controller_ptr = null_mut();
         // SAFETY: pointer validity follows the VST3 contract at this call site.
@@ -61,10 +77,24 @@ impl Vst3Gui {
         let view_ptr = unsafe { controller.createView(null_mut::<c_char>()) };
         let view = unsafe { ComPtr::<IPlugView>::from_raw(view_ptr)? };
 
+        let frame = match gui_host {
+            Some(gui) => {
+                let frame = ComWrapper::new(Vst3PlugFrame::new(gui));
+                let frame_ptr = frame.to_com_ptr::<vst3::Steinberg::IPlugFrame>()?;
+                // SAFETY: `view` is live and unattached; `frame` outlives the view.
+                if unsafe { view.setFrame(frame_ptr.as_ptr()) } != kResultOk {
+                    return None;
+                }
+                Some(frame)
+            }
+            None => None,
+        };
+
         Some(Self {
             _library: library,
             _controller: controller,
             _handler: handler,
+            _frame: frame,
             view,
         })
     }
@@ -72,10 +102,8 @@ impl Vst3Gui {
 
 impl HostGui for Vst3Gui {
     fn create(&self, api: WindowApi, _is_floating: bool) -> bool {
-        api == WindowApi::X11
-            // SAFETY: pointer validity follows the VST3 contract at this call site.
-            && unsafe { self.view.isPlatformTypeSupported(kPlatformTypeX11EmbedWindowID) }
-                == kResultOk
+        // SAFETY: pointer validity follows the VST3 contract at this call site.
+        unsafe { self.view.isPlatformTypeSupported(platform_type(api)) == kResultOk }
     }
 
     fn destroy(&self) {
@@ -86,14 +114,14 @@ impl HostGui for Vst3Gui {
 
     fn set_parent(&self, parent: Option<WindowHandle>) {
         match parent {
-            Some(parent) if parent.api == WindowApi::X11 => {
+            Some(parent) => {
                 // SAFETY: pointer validity follows the VST3 contract at this call site.
                 unsafe {
                     self.view
-                        .attached(parent.handle as *mut _, kPlatformTypeX11EmbedWindowID);
+                        .attached(parent.handle as *mut _, platform_type(parent.api));
                 }
             }
-            _ => unsafe {
+            None => unsafe {
                 self.view.removed();
             },
         }
@@ -134,5 +162,10 @@ impl HostGui for Vst3Gui {
             (rect.right - rect.left).max(0) as u32,
             (rect.bottom - rect.top).max(0) as u32,
         ))
+    }
+
+    fn can_resize(&self) -> bool {
+        // SAFETY: pointer validity follows the VST3 contract at this call site.
+        unsafe { self.view.canResize() == kResultOk }
     }
 }

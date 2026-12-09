@@ -3,7 +3,7 @@
 use std::{
     ffi::c_void,
     ptr::null_mut,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use vst3::Steinberg::{IPluginBaseTrait, IPluginFactoryTrait, kResultOk};
@@ -13,7 +13,7 @@ use vst3::Steinberg::Vst::{
 };
 use vst3::ComPtr;
 
-use doze_host::HostError;
+use doze_host::{GuiHost, HostError};
 
 use super::{gui::Vst3Gui, library::Vst3Library};
 
@@ -23,6 +23,7 @@ pub struct Vst3Instance {
     pub(crate) component: ComPtr<IComponent>,
     pub(crate) audio: ComPtr<IAudioProcessor>,
     pub(crate) channels: usize,
+    gui_host: OnceLock<Arc<dyn GuiHost>>,
 }
 
 unsafe impl Send for Vst3Instance {}
@@ -105,6 +106,7 @@ impl Vst3Instance {
             component,
             audio,
             channels,
+            gui_host: OnceLock::new(),
         })
     }
 
@@ -113,9 +115,16 @@ impl Vst3Instance {
         self.channels
     }
 
+    /// Install the sink that receives this instance's GUI resize requests.
+    ///
+    /// Call once, before [`gui`](Self::gui). Later calls are ignored.
+    pub fn set_gui_host(&self, host: Arc<dyn GuiHost>) {
+        let _ = self.gui_host.set(host);
+    }
+
     /// The plugin's GUI, if the controller exposes a view.
     pub fn gui(&self) -> Option<Vst3Gui> {
-        Vst3Gui::create(self.library.clone())
+        Vst3Gui::create(self.library.clone(), self.gui_host.get().cloned())
     }
 }
 

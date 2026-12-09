@@ -13,13 +13,50 @@ use doze_plugin::{
 };
 use vst3::Steinberg::Vst::{IComponentHandler, IComponentHandlerTrait};
 use vst3::Steinberg::{
-    FIDString, IPlugFrame, IPlugView, IPlugViewTrait, ViewRect, kPlatformTypeX11EmbedWindowID,
-    kResultFalse, kResultOk, tresult,
+    FIDString, IPlugFrame, IPlugView, IPlugViewTrait, ViewRect, kPlatformTypeWaylandSurfaceID,
+    kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk, tresult,
 };
 use vst3::Class;
 
 use super::Vst3Controller;
 use crate::extensions::Vst3Gui;
+
+/// Map a VST3 platform-type string to a [`WindowApi`], for the types this
+/// build supports. Linux accepts both X11 and Wayland; Windows and macOS each
+/// accept their single native type.
+fn api_from_type(type_: FIDString) -> Option<WindowApi> {
+    if type_.is_null() {
+        return None;
+    }
+    // SAFETY: `type_` is a valid NUL-terminated string per the VST3 contract.
+    let type_ = unsafe { CStr::from_ptr(type_) };
+
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: static NUL-terminated string constants.
+        if type_ == unsafe { CStr::from_ptr(kPlatformTypeX11EmbedWindowID) } {
+            return Some(WindowApi::X11);
+        }
+        if type_ == unsafe { CStr::from_ptr(kPlatformTypeWaylandSurfaceID) } {
+            return Some(WindowApi::Wayland);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: static NUL-terminated string constant.
+        if type_ == unsafe { CStr::from_ptr(vst3::Steinberg::kPlatformTypeHWND) } {
+            return Some(WindowApi::Win32);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: static NUL-terminated string constant.
+        if type_ == unsafe { CStr::from_ptr(vst3::Steinberg::kPlatformTypeNSView) } {
+            return Some(WindowApi::Cocoa);
+        }
+    }
+    None
+}
 
 /// Borrows its controller. The host releases the view before terminating the
 /// controller, so the pointer stays valid for the view's life.
@@ -44,12 +81,6 @@ impl Vst3View {
         self.controller().resources().gui.clone()
     }
 
-    fn x11(type_: FIDString) -> bool {
-        !type_.is_null()
-            // SAFETY: pointer validity follows the VST3 contract at this call site.
-            && unsafe { CStr::from_ptr(type_) } == unsafe { CStr::from_ptr(kPlatformTypeX11EmbedWindowID) }
-    }
-
     fn plugin(&self) -> &mut dyn Plugin {
         self.controller().plugin_mut()
     }
@@ -63,29 +94,33 @@ impl IPlugViewTrait for Vst3View {
     /// # Safety
     /// Follows the VST3 COM contract for this callback.
     unsafe fn isPlatformTypeSupported(&self, type_: FIDString) -> tresult {
-        if Self::x11(type_) { kResultOk } else { kResultFalse }
+        if api_from_type(type_).is_some() {
+            kResultOk
+        } else {
+            kResultFalse
+        }
     }
 
     /// # Safety
     /// Follows the VST3 COM contract for this callback.
     unsafe fn attached(&self, parent: *mut c_void, type_: FIDString) -> tresult {
-        if !Self::x11(type_) {
+        let Some(api) = api_from_type(type_) else {
             return kResultFalse;
-        }
+        };
         let Some((ext, gui)) = self.gui() else {
             return kResultFalse;
         };
         let bounds = self.controller().resources().param_bounds.clone();
         let handler = self.controller().handler() as usize;
         let plugin = self.plugin();
-        if !(gui.create)(ext.as_ref(), plugin, WindowApi::X11, false) {
+        if !(gui.create)(ext.as_ref(), plugin, api, false) {
             return kResultFalse;
         }
         (gui.set_parent)(
             ext.as_ref(),
             plugin,
             Some(WindowHandle {
-                api: WindowApi::X11,
+                api,
                 handle: parent as usize,
             }),
         );

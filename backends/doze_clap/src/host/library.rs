@@ -3,7 +3,7 @@ use std::{
     ffi::{CStr, CString, c_char, c_void},
     path::Path,
     ptr::null,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     thread::{self, ThreadId},
 };
 
@@ -130,6 +130,7 @@ pub(crate) fn host_config(data: *mut c_void) -> clap_host {
 pub(crate) struct HostData {
     main_thread: ThreadId,
     audio_thread: Cell<Option<ThreadId>>,
+    gui_host: OnceLock<Arc<dyn doze_host::GuiHost>>,
 }
 
 impl HostData {
@@ -137,12 +138,23 @@ impl HostData {
         Self {
             main_thread: thread::current().id(),
             audio_thread: Cell::new(None),
+            gui_host: OnceLock::new(),
         }
     }
 
     /// Record the first thread that renders this instance as the audio thread.
     pub(crate) fn mark_audio_thread(&self) {
         self.audio_thread.set(Some(thread::current().id()));
+    }
+
+    /// Install the sink that receives this instance's GUI requests.
+    pub(crate) fn set_gui_host(&self, host: Arc<dyn doze_host::GuiHost>) {
+        let _ = self.gui_host.set(host);
+    }
+
+    /// The installed GUI-request sink, if the host set one.
+    pub(crate) fn gui_host(&self) -> Option<&Arc<dyn doze_host::GuiHost>> {
+        self.gui_host.get()
     }
 }
 
@@ -151,7 +163,7 @@ impl HostData {
 /// # Safety
 /// `host` must be a valid `clap_host` whose `host_data` points to a live
 /// `HostData` for `'a`.
-unsafe fn host_data<'a>(host: *const clap_host) -> Option<&'a HostData> {
+pub(crate) unsafe fn host_data<'a>(host: *const clap_host) -> Option<&'a HostData> {
     // SAFETY: `host` is valid per the caller contract; `as_ref` handles null,
     // and `host_data` points to a live `HostData`.
     unsafe { ((*host).host_data as *const HostData).as_ref() }

@@ -81,3 +81,15 @@ fn host_error_has_unsupported() {
     let e = HostError::Unsupported;
     assert!(matches!(e, HostError::Unsupported));
 }
+
+#[test]
+fn host_gui_defaults_are_permissive() {
+    let gui = FakeGui;
+    assert!(gui.get_preferred_api().is_none());
+    assert!(!gui.can_resize());
+    assert!(gui.get_resize_hints().is_none());
+    let mut size = (10, 10);
+    assert!(gui.adjust_size(&mut size));
+    gui.set_title("untitled");
+    gui.set_transient(None);
+}

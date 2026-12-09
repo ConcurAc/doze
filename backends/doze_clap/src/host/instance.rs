@@ -195,6 +195,14 @@ impl ClapInstance {
         // SAFETY: `self.plugin` is a valid, live plugin pointer.
         unsafe { super::gui::plugin_gui(self.plugin) }
     }
+
+    /// Install the sink that receives this instance's GUI requests
+    /// (`clap_host_gui` resize/show/hide/close callbacks).
+    ///
+    /// Call once, before showing the editor. Later calls are ignored.
+    pub fn set_gui_host(&self, host: Arc<dyn doze_host::GuiHost>) {
+        self.host_data.set_gui_host(host);
+    }
 }
 
 impl Drop for ClapInstance {

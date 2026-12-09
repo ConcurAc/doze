@@ -4,6 +4,7 @@
 //! [`Vst3`] implements [`doze_host::HostApi`], so format-agnostic host code
 //! only names the trait.
 
+mod frame;
 mod gui;
 mod handler;
 mod instance;
