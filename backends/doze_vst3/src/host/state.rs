@@ -142,12 +142,21 @@ impl IBStreamTrait for MemoryStream {
         num_bytes_read: *mut int32,
     ) -> tresult {
         let mut data = self.shared.lock().unwrap();
-        let available = data.bytes.len() - data.pos;
+        let available = data.bytes.len().saturating_sub(data.pos);
         let n = (num_bytes.max(0) as usize).min(available);
         // SAFETY: caller provides `num_bytes` writable bytes; `n <= num_bytes`.
+        // `n > 0` implies `data.pos < data.bytes.len()`, so the slice is in range.
         unsafe {
-            std::ptr::copy_nonoverlapping(data.bytes[data.pos..].as_ptr(), buffer as *mut u8, n);
-            *num_bytes_read = n as int32;
+            if n > 0 {
+                std::ptr::copy_nonoverlapping(
+                    data.bytes[data.pos..].as_ptr(),
+                    buffer as *mut u8,
+                    n,
+                );
+            }
+            if !num_bytes_read.is_null() {
+                *num_bytes_read = n as int32;
+            }
         }
         data.pos += n;
         kResultOk
@@ -166,13 +175,22 @@ impl IBStreamTrait for MemoryStream {
         let src = unsafe { std::slice::from_raw_parts(buffer as *const u8, n) };
         let mut data = self.shared.lock().unwrap();
         let pos = data.pos;
-        if pos + n > data.bytes.len() {
-            data.bytes.resize(pos + n, 0);
+        let Some(end) = pos.checked_add(n) else {
+            if !num_bytes_written.is_null() {
+                // SAFETY: caller provided a writable counter.
+                unsafe { *num_bytes_written = 0 };
+            }
+            return kResultFalse;
+        };
+        if end > data.bytes.len() {
+            data.bytes.resize(end, 0);
         }
-        data.bytes[pos..pos + n].copy_from_slice(src);
-        data.pos = pos + n;
-        // SAFETY: caller provides a writable counter.
-        unsafe { *num_bytes_written = n as int32 };
+        data.bytes[pos..end].copy_from_slice(src);
+        data.pos = end;
+        if !num_bytes_written.is_null() {
+            // SAFETY: caller provided a writable counter.
+            unsafe { *num_bytes_written = n as int32 };
+        }
         kResultOk
     }
 
@@ -212,6 +230,8 @@ impl IBStreamTrait for MemoryStream {
 
 #[cfg(test)]
 mod tests {
+    use std::ptr::null_mut;
+
     use super::*;
 
     #[test]
@@ -242,5 +262,37 @@ mod tests {
         unsafe { ptr.read(buf.as_mut_ptr() as *mut c_void, 5, &mut read) };
         assert_eq!(read, 5);
         assert_eq!(&buf, payload);
+    }
+
+    #[test]
+    fn read_past_end_returns_zero() {
+        let (stream, _) = MemoryStream::from_bytes(b"abc");
+        let wrapper = ComWrapper::new(stream);
+        let ptr = wrapper.to_com_ptr::<IBStream>().unwrap();
+        let mut pos = 0i64;
+        // SAFETY: the pointers are live for the call.
+        unsafe { ptr.seek(10, kIBSeekSet as i32, &mut pos) };
+        let mut buf = [0u8; 4];
+        let mut read = 99;
+        // SAFETY: the pointers are live for the call.
+        assert_eq!(
+            unsafe { ptr.read(buf.as_mut_ptr() as *mut c_void, 4, &mut read) },
+            kResultOk
+        );
+        assert_eq!(read, 0);
+    }
+
+    #[test]
+    fn write_accepts_null_counter() {
+        let (stream, shared) = MemoryStream::new();
+        let wrapper = ComWrapper::new(stream);
+        let ptr = wrapper.to_com_ptr::<IBStream>().unwrap();
+        let data = b"xyz";
+        // SAFETY: the pointers are live for the call; a null counter is legal.
+        assert_eq!(
+            unsafe { ptr.write(data.as_ptr() as *mut c_void, 3, null_mut()) },
+            kResultOk
+        );
+        assert_eq!(shared.lock().unwrap().bytes, data);
     }
 }

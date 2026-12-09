@@ -4,6 +4,7 @@
 //! backs them with a growable byte buffer and an in-memory reader.
 
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use clap_sys::{
     ext::state::{CLAP_EXT_STATE, clap_plugin_state},
@@ -12,10 +13,14 @@ use clap_sys::{
 };
 use doze_host::HostState;
 
+use super::instance::ClapPlugin;
+
 /// `clap.state` accessor for one plugin instance.
 pub struct ClapState {
     plugin: *const clap_plugin,
     state: clap_plugin_state,
+    // Keeps the plugin object (and its library) alive for this handle.
+    _plugin: Arc<ClapPlugin>,
 }
 
 // SAFETY: like `ClapParams`, this only holds a raw pointer kept valid by the
@@ -23,11 +28,12 @@ pub struct ClapState {
 unsafe impl Send for ClapState {}
 
 impl ClapState {
-    /// Wrap `plugin`'s `clap.state` vtable, or `None` when absent.
+    /// Wrap `inner`'s `clap.state` vtable, or `None` when absent.
     ///
     /// # Safety
-    /// `plugin` must be a valid, live `clap_plugin`.
-    pub(crate) unsafe fn new(plugin: *const clap_plugin) -> Option<Self> {
+    /// `inner` must own a valid, live `clap_plugin`.
+    pub(crate) unsafe fn new(inner: Arc<ClapPlugin>) -> Option<Self> {
+        let plugin = inner.plugin();
         let plugin_ref = unsafe { &*plugin };
         let get_extension = plugin_ref.get_extension?;
         // SAFETY: `get_extension` is the plugin callback and `plugin` is valid.
@@ -37,7 +43,11 @@ impl ClapState {
         }
         // SAFETY: a non-null result points to a valid `clap_plugin_state`.
         let state = unsafe { *(ext as *const clap_plugin_state) };
-        Some(Self { plugin, state })
+        Some(Self {
+            plugin,
+            state,
+            _plugin: inner,
+        })
     }
 }
 

@@ -113,10 +113,4 @@ pub trait HostGui {
     fn adjust_size(&self, _size: &mut (u32, u32)) -> bool {
         true
     }
-
-    /// Set the window title. Default: ignored.
-    fn set_title(&self, _title: &str) {}
-
-    /// Set a transient (temporary) parent window. Default: ignored.
-    fn set_transient(&self, _transient: Option<WindowHandle>) {}
 }

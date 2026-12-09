@@ -7,6 +7,7 @@
 //! [`set`]: doze_host::HostParams::set
 
 use std::ffi::{CStr, c_char};
+use std::sync::Arc;
 
 use clap_sys::{
     ext::params::{
@@ -18,10 +19,14 @@ use clap_sys::{
 };
 use doze_host::{HostParams, ParamFlags, ParamId, ParamInfo};
 
+use super::instance::ClapPlugin;
+
 /// `clap.params` accessor for one plugin instance.
 pub struct ClapParams {
     plugin: *const clap_plugin,
     params: clap_plugin_params,
+    // Keeps the plugin object (and its library) alive for this handle.
+    _plugin: Arc<ClapPlugin>,
 }
 
 // SAFETY: like `ClapGui`, this only holds a raw pointer kept valid by the
@@ -29,11 +34,12 @@ pub struct ClapParams {
 unsafe impl Send for ClapParams {}
 
 impl ClapParams {
-    /// Wrap `plugin`'s `clap.params` vtable, or `None` when absent.
+    /// Wrap `inner`'s `clap.params` vtable, or `None` when absent.
     ///
     /// # Safety
-    /// `plugin` must be a valid, live `clap_plugin`.
-    pub(crate) unsafe fn new(plugin: *const clap_plugin) -> Option<Self> {
+    /// `inner` must own a valid, live `clap_plugin`.
+    pub(crate) unsafe fn new(inner: Arc<ClapPlugin>) -> Option<Self> {
+        let plugin = inner.plugin();
         let plugin_ref = unsafe { &*plugin };
         let get_extension = plugin_ref.get_extension?;
         // SAFETY: `get_extension` is the plugin callback and `plugin` is valid.
@@ -43,7 +49,11 @@ impl ClapParams {
         }
         // SAFETY: a non-null result points to a valid `clap_plugin_params`.
         let params = unsafe { *(ext as *const clap_plugin_params) };
-        Some(Self { plugin, params })
+        Some(Self {
+            plugin,
+            params,
+            _plugin: inner,
+        })
     }
 
     fn info_at(&self, index: usize) -> Option<ParamInfo> {

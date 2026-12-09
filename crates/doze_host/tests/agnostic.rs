@@ -163,8 +163,6 @@ fn host_gui_defaults_are_permissive() {
     assert!(gui.get_resize_hints().is_none());
     let mut size = (10, 10);
     assert!(gui.adjust_size(&mut size));
-    gui.set_title("untitled");
-    gui.set_transient(None);
 }
 
 #[test]

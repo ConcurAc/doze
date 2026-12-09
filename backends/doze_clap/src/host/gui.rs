@@ -1,5 +1,6 @@
 use std::ffi::CStr;
 use std::ptr::null;
+use std::sync::Arc;
 
 use clap_sys::{
     ext::gui::{CLAP_EXT_GUI, clap_gui_resize_hints, clap_host_gui, clap_plugin_gui, clap_window, clap_window_handle},
@@ -8,6 +9,8 @@ use clap_sys::{
 };
 use doze_host::{GuiResizeHints, HostGui, WindowApi, WindowHandle};
 
+use super::instance::ClapPlugin;
+
 /// Host-side handle to a plugin's `clap.gui` extension.
 ///
 /// Created by [`ClapInstance::gui`](super::instance::ClapInstance::gui); absent when the
@@ -15,6 +18,8 @@ use doze_host::{GuiResizeHints, HostGui, WindowApi, WindowHandle};
 pub struct ClapGui {
     plugin: *const clap_plugin,
     gui: clap_plugin_gui,
+    // Keeps the plugin object (and its library) alive for this handle.
+    _plugin: Arc<ClapPlugin>,
 }
 
 // SAFETY: `ClapGui` only holds raw pointers that the CLAP host guarantees stay
@@ -23,13 +28,17 @@ pub struct ClapGui {
 unsafe impl Send for ClapGui {}
 
 impl ClapGui {
-    /// Wraps a plugin pointer and its `clap.gui` vtable.
+    /// Wraps a plugin object and its `clap.gui` vtable.
     ///
     /// # Safety
-    /// `plugin` must be a valid, live `clap_plugin` and `gui` its `clap.gui`
-    /// vtable; both must outlive the returned handle.
-    pub(crate) unsafe fn new(plugin: *const clap_plugin, gui: clap_plugin_gui) -> Self {
-        Self { plugin, gui }
+    /// `inner` must own a live `clap_plugin` whose `clap.gui` vtable is `gui`.
+    pub(crate) unsafe fn new(inner: Arc<ClapPlugin>, gui: clap_plugin_gui) -> Self {
+        let plugin = inner.plugin();
+        Self {
+            plugin,
+            gui,
+            _plugin: inner,
+        }
     }
 
     /// Shows the plugin editor.
@@ -257,8 +266,9 @@ unsafe extern "C" fn host_closed(host: *const clap_host, was_destroyed: bool) {
 /// Look up `clap.gui` on a plugin, returning `None` when unsupported.
 ///
 /// # Safety
-/// `plugin` must be null or a valid, live `clap_plugin`.
-pub(crate) unsafe fn plugin_gui(plugin: *const clap_plugin) -> Option<ClapGui> {
+/// `inner` must own a valid, live `clap_plugin`.
+pub(crate) unsafe fn plugin_gui(inner: Arc<ClapPlugin>) -> Option<ClapGui> {
+    let plugin = inner.plugin();
     if plugin.is_null() {
         return None;
     }
@@ -273,8 +283,8 @@ pub(crate) unsafe fn plugin_gui(plugin: *const clap_plugin) -> Option<ClapGui> {
     // SAFETY: a non-null result from `get_extension(CLAP_EXT_GUI)` points to a
     // valid `clap_plugin_gui` vtable.
     let gui = unsafe { *(ext as *const clap_plugin_gui) };
-    // SAFETY: `plugin` and `gui` are valid per the checks above.
-    Some(unsafe { ClapGui::new(plugin, gui) })
+    // SAFETY: `inner` and `gui` are valid per the checks above.
+    Some(unsafe { ClapGui::new(inner, gui) })
 }
 
 #[cfg(test)]
@@ -368,11 +378,5 @@ mod tests {
         assert!(!unsafe { gui.request_hide.unwrap()(host) });
         // SAFETY: as above; `closed` is a no-op without a sink.
         unsafe { gui.closed.unwrap()(host, false) };
-    }
-
-    #[test]
-    fn no_gui_extension_is_none_for_null_plugin_safely() {
-        // SAFETY: null is explicitly handled by `plugin_gui`.
-        assert!(unsafe { plugin_gui(std::ptr::null()) }.is_none());
     }
 }

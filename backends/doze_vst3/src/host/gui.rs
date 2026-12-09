@@ -28,12 +28,14 @@ fn platform_type(api: WindowApi) -> FIDString {
 /// Borrows the instance's `IEditController`; the instance keeps it alive for
 /// at least as long as the view, so the host releases the view first.
 pub struct Vst3Gui {
+    view: ComPtr<IPlugView>,
     _library: Arc<Vst3Library>,
     _controller: ComPtr<IEditController>,
     _frame: Option<ComWrapper<Vst3PlugFrame>>,
-    view: ComPtr<IPlugView>,
 }
 
+// SAFETY: the view is released before the controller and frame it may query,
+// because `view` is declared first and Rust drops fields in declaration order.
 unsafe impl Send for Vst3Gui {}
 
 impl Vst3Gui {

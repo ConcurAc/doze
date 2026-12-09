@@ -141,5 +141,6 @@ fn latency_is_queryable_when_artifact_present() {
     let lib = Clap::load(Path::new(&path)).unwrap();
     let inst = Clap::instantiate(&lib, 48_000.0, 2, 512).unwrap();
     let node = Clap::node(inst);
-    assert_eq!(node.latency(), node.latency());
+    let latency = node.latency();
+    assert!(latency < 48_000 * 60, "implausible latency {latency}");
 }

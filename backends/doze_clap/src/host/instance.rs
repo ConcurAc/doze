@@ -7,26 +7,68 @@ use clap_sys::{
     string_sizes::CLAP_NAME_SIZE,
 };
 
-use doze_host::HostError;
+use doze_host::{HostError, HostParams};
 
 use super::library::{ClapLibrary, HostData, host_config};
 
 /// A loaded, activated CLAP plugin instance.
 pub struct ClapInstance {
-    pub(crate) library: Arc<ClapLibrary>,
-    pub(crate) plugin: *const clap_plugin,
-    #[allow(dead_code)]
-    pub(crate) host: Box<clap_host>,
-    pub(crate) host_data: Box<HostData>,
+    pub(crate) inner: Arc<ClapPlugin>,
     pub(crate) channels: usize,
-    pub(crate) frames: u32,
-    pub(crate) active: bool,
 }
 
 // SAFETY: `ClapInstance` only owns handles (plugin pointer, host config) whose
 // validity is tied to the owning `Arc<ClapLibrary>`; moving the struct across
 // threads does not move the underlying plugin.
 unsafe impl Send for ClapInstance {}
+
+/// The plugin object and its host config, refcounted so the `gui`/`params`/
+/// `state` handles outlive the instance without dangling.
+pub(crate) struct ClapPlugin {
+    // Kept alive for the plugin's lifetime; dropped last.
+    #[allow(dead_code)]
+    library: Arc<ClapLibrary>,
+    plugin: *const clap_plugin,
+    // Kept alive so the plugin's host callbacks stay valid.
+    #[allow(dead_code)]
+    host: Box<clap_host>,
+    host_data: Box<HostData>,
+    active: std::cell::Cell<bool>,
+}
+
+// SAFETY: the plugin pointer is valid for the `ClapPlugin`'s lifetime, which is
+// shared with the owning `Arc<ClapLibrary>`; all fields are heap-stable.
+unsafe impl Send for ClapPlugin {}
+unsafe impl Sync for ClapPlugin {}
+
+impl ClapPlugin {
+    /// Raw plugin pointer.
+    pub(crate) fn plugin(&self) -> *const clap_plugin {
+        self.plugin
+    }
+}
+
+impl Drop for ClapPlugin {
+    fn drop(&mut self) {
+        // SAFETY: `self.plugin` is a valid, live plugin pointer owned by this
+        // value; the lifecycle callbacks are invoked in the required order.
+        unsafe {
+            let plugin = &*self.plugin;
+            if self.active.get() {
+                if let Some(stop) = plugin.stop_processing {
+                    stop(self.plugin);
+                }
+                if let Some(deactivate) = plugin.deactivate {
+                    deactivate(self.plugin);
+                }
+            }
+            if let Some(destroy) = plugin.destroy {
+                destroy(self.plugin);
+            }
+        }
+        // `library` (Arc) is dropped after this, deiniting only when last.
+    }
+}
 
 impl ClapInstance {
     /// Convenience: load a library and instantiate one plugin from it.
@@ -83,53 +125,55 @@ impl ClapInstance {
             return Err(HostError::NoPlugin);
         }
 
-        let mut instance = Self {
+        let inner = Arc::new(ClapPlugin {
             library,
             plugin,
             host,
             host_data,
-            channels,
-            frames: frames as u32,
-            active: false,
-        };
-        instance.validate_ports()?;
+            active: std::cell::Cell::new(false),
+        });
 
-        // SAFETY: `instance.plugin` is a valid, live plugin pointer.
-        let plugin = unsafe { &*instance.plugin };
-        // SAFETY: `init` is the plugin callback and `instance.plugin` is valid.
-        if !unsafe { plugin.init.ok_or(HostError::Init)?(instance.plugin) } {
+        Self::validate_ports(inner.plugin(), channels)?;
+
+        // SAFETY: `inner.plugin()` is a valid, live plugin pointer.
+        let plugin = unsafe { &*inner.plugin() };
+        // SAFETY: `init` is the plugin callback and `inner.plugin()` is valid.
+        if !unsafe { plugin.init.ok_or(HostError::Init)?(inner.plugin()) } {
             return Err(HostError::Init);
         }
         let activate = plugin.activate.ok_or(HostError::Activate)?;
-        // SAFETY: `activate` is the plugin callback and `instance.plugin` is
+        // SAFETY: `activate` is the plugin callback and `inner.plugin()` is
         // valid.
         if !unsafe {
             activate(
-                instance.plugin,
+                inner.plugin(),
                 sample_rate,
-                instance.frames,
-                instance.frames,
+                frames as u32,
+                frames as u32,
             )
         } {
             return Err(HostError::Activate);
         }
         let start = plugin.start_processing.ok_or(HostError::Activate)?;
         // SAFETY: `start_processing` is the plugin callback and
-        // `instance.plugin` is valid.
-        if !unsafe { start(instance.plugin) } {
+        // `inner.plugin()` is valid.
+        if !unsafe { start(inner.plugin()) } {
             return Err(HostError::Activate);
         }
-        instance.active = true;
-        Ok(instance)
+        inner.active.set(true);
+        Ok(Self {
+            inner,
+            channels,
+        })
     }
 
-    fn validate_ports(&self) -> Result<(), HostError> {
-        // SAFETY: `self.plugin` is a valid, live plugin pointer.
-        let plugin = unsafe { &*self.plugin };
-        let get_extension = plugin.get_extension.ok_or(HostError::Ports)?;
-        // SAFETY: `get_extension` is the plugin callback, `self.plugin` is valid,
+    fn validate_ports(plugin: *const clap_plugin, channels: usize) -> Result<(), HostError> {
+        // SAFETY: `plugin` is a valid, live plugin pointer.
+        let plugin_ref = unsafe { &*plugin };
+        let get_extension = plugin_ref.get_extension.ok_or(HostError::Ports)?;
+        // SAFETY: `get_extension` is the plugin callback, `plugin` is valid,
         // and `CLAP_EXT_AUDIO_PORTS` is a static C string.
-        let ext = unsafe { get_extension(self.plugin, CLAP_EXT_AUDIO_PORTS.as_ptr()) };
+        let ext = unsafe { get_extension(plugin, CLAP_EXT_AUDIO_PORTS.as_ptr()) };
         if ext.is_null() {
             return Err(HostError::Ports);
         }
@@ -139,8 +183,8 @@ impl ClapInstance {
         let count = ports.count.ok_or(HostError::Ports)?;
         let get = ports.get.ok_or(HostError::Ports)?;
 
-        // SAFETY: `count` is the plugin callback and `self.plugin` is valid.
-        if unsafe { count(self.plugin, true) } != 1 || unsafe { count(self.plugin, false) } != 1 {
+        // SAFETY: `count` is the plugin callback and `plugin` is valid.
+        if unsafe { count(plugin, true) } != 1 || unsafe { count(plugin, false) } != 1 {
             return Err(HostError::Ports);
         }
 
@@ -152,23 +196,23 @@ impl ClapInstance {
             port_type: null(),
             in_place_pair: 0,
         };
-        // SAFETY: `get` is the plugin callback, `self.plugin` is valid, and
+        // SAFETY: `get` is the plugin callback, `plugin` is valid, and
         // `info` is a live out-param.
-        if !unsafe { get(self.plugin, 0, true, &mut info) } {
+        if !unsafe { get(plugin, 0, true, &mut info) } {
             return Err(HostError::Ports);
         }
         let input_channels = info.channel_count;
-        // SAFETY: `get` is the plugin callback, `self.plugin` is valid, and
+        // SAFETY: `get` is the plugin callback, `plugin` is valid, and
         // `info` is a live out-param.
-        if !unsafe { get(self.plugin, 0, false, &mut info) } {
+        if !unsafe { get(plugin, 0, false, &mut info) } {
             return Err(HostError::Ports);
         }
         if info.channel_count != input_channels {
             return Err(HostError::Ports);
         }
-        if input_channels as usize != self.channels {
+        if input_channels as usize != channels {
             return Err(HostError::Channels {
-                expected: self.channels,
+                expected: channels,
                 got: input_channels,
             });
         }
@@ -177,12 +221,12 @@ impl ClapInstance {
 
     /// Raw plugin pointer.
     pub fn plugin(&self) -> *const clap_plugin {
-        self.plugin
+        self.inner.plugin()
     }
 
     /// Tell the host callbacks that this thread is rendering audio.
     pub(crate) fn mark_audio_thread(&self) {
-        self.host_data.mark_audio_thread();
+        self.inner.host_data.mark_audio_thread();
     }
 
     /// Validated channel count.
@@ -192,20 +236,21 @@ impl ClapInstance {
 
     /// The plugin's GUI, if it exposes `clap.gui`.
     pub fn gui(&self) -> Option<super::gui::ClapGui> {
-        // SAFETY: `self.plugin` is a valid, live plugin pointer.
-        unsafe { super::gui::plugin_gui(self.plugin) }
+        // SAFETY: `self.inner.plugin()` is a valid, live plugin pointer.
+        unsafe { super::gui::plugin_gui(self.inner.clone()) }
     }
 
     /// The plugin's parameters, if it exposes `clap.params`.
     pub fn params(&self) -> Option<super::params::ClapParams> {
-        // SAFETY: `self.plugin` is a valid, live plugin pointer.
-        unsafe { super::params::ClapParams::new(self.plugin) }
+        // SAFETY: `self.inner.plugin()` is a valid, live plugin pointer.
+        let params = unsafe { super::params::ClapParams::new(self.inner.clone()) }?;
+        (params.count() > 0).then_some(params)
     }
 
     /// The plugin's state, if it exposes `clap.state`.
     pub fn state(&self) -> Option<super::state::ClapState> {
-        // SAFETY: `self.plugin` is a valid, live plugin pointer.
-        unsafe { super::state::ClapState::new(self.plugin) }
+        // SAFETY: `self.inner.plugin()` is a valid, live plugin pointer.
+        unsafe { super::state::ClapState::new(self.inner.clone()) }
     }
 
     /// Install the sink that receives this instance's GUI requests
@@ -213,29 +258,6 @@ impl ClapInstance {
     ///
     /// Call once, before showing the editor. Later calls are ignored.
     pub fn set_gui_host(&self, host: Arc<dyn doze_host::GuiHost>) {
-        self.host_data.set_gui_host(host);
-    }
-}
-
-impl Drop for ClapInstance {
-    fn drop(&mut self) {
-        // SAFETY: `self.plugin` is a valid, live plugin pointer owned by this
-        // instance; the lifecycle callbacks are invoked in the required order.
-        unsafe {
-            let plugin = &*self.plugin;
-            if self.active {
-                if let Some(stop) = plugin.stop_processing {
-                    stop(self.plugin);
-                }
-                if let Some(deactivate) = plugin.deactivate {
-                    deactivate(self.plugin);
-                }
-            }
-            if let Some(destroy) = plugin.destroy {
-                destroy(self.plugin);
-            }
-        }
-        // `library` (Arc) is dropped after this, deiniting only when last.
-        let _ = &self.library;
+        self.inner.host_data.set_gui_host(host);
     }
 }

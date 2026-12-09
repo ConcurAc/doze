@@ -114,47 +114,67 @@ impl Vst3Instance {
             }
         }
 
-        let mut setup = ProcessSetup {
-            processMode: ProcessModes_::kRealtime as i32,
-            symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
-            maxSamplesPerBlock: frames as i32,
-            sampleRate: sample_rate,
-        };
-        // SAFETY: pointer validity follows the VST3 contract at this call site.
-        if unsafe { audio.setupProcessing(&mut setup) } != kResultOk {
-            return Err(HostError::Activate);
-        }
+        let activation = (|| -> Result<(), HostError> {
+            let mut setup = ProcessSetup {
+                processMode: ProcessModes_::kRealtime as i32,
+                symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
+                maxSamplesPerBlock: frames as i32,
+                sampleRate: sample_rate,
+            };
+            // SAFETY: pointer validity follows the VST3 contract at this call site.
+            if unsafe { audio.setupProcessing(&mut setup) } != kResultOk {
+                return Err(HostError::Activate);
+            }
 
-        // Stereo bus arrangement (or mono when `channels == 1`).
-        let arrangement = if channels == 1 {
-            SpeakerArr::kMono
-        } else {
-            SpeakerArr::kStereo
-        };
-        let ins = [arrangement];
-        let outs = [arrangement];
-        // SAFETY: pointer validity follows the VST3 contract at this call site.
-        if unsafe {
-            audio.setBusArrangements(
-                ins.as_ptr() as *mut _,
-                1,
-                outs.as_ptr() as *mut _,
-                1,
-            )
-        } != kResultOk
-        {
-            return Err(HostError::Channels {
-                expected: channels,
-                got: if channels == 1 { 1 } else { 2 },
-            });
-        }
+            // Stereo bus arrangement (or mono when `channels == 1`).
+            let arrangement = if channels == 1 {
+                SpeakerArr::kMono
+            } else {
+                SpeakerArr::kStereo
+            };
+            let ins = [arrangement];
+            let outs = [arrangement];
+            // SAFETY: pointer validity follows the VST3 contract at this call site.
+            if unsafe {
+                audio.setBusArrangements(
+                    ins.as_ptr() as *mut _,
+                    1,
+                    outs.as_ptr() as *mut _,
+                    1,
+                )
+            } != kResultOk
+            {
+                return Err(HostError::Channels {
+                    expected: channels,
+                    got: if channels == 1 { 1 } else { 2 },
+                });
+            }
 
-        // SAFETY: pointer validity follows the VST3 contract at this call site.
-        if unsafe { component.setActive(1) } != kResultOk {
-            return Err(HostError::Activate);
-        }
-        if unsafe { audio.setProcessing(1) } != kResultOk {
-            return Err(HostError::Activate);
+            // SAFETY: pointer validity follows the VST3 contract at this call site.
+            if unsafe { component.setActive(1) } != kResultOk {
+                return Err(HostError::Activate);
+            }
+            if unsafe { audio.setProcessing(1) } != kResultOk {
+                return Err(HostError::Activate);
+            }
+            Ok(())
+        })();
+        if let Err(error) = activation {
+            // SAFETY: both are live and initialized; reverse the connection and
+            // handshake before releasing them.
+            unsafe {
+                if let (Some(component_cp), Some(controller_cp)) = (
+                    component.cast::<IConnectionPoint>(),
+                    controller.cast::<IConnectionPoint>(),
+                ) {
+                    component_cp.disconnect(controller_cp.as_ptr());
+                    controller_cp.disconnect(component_cp.as_ptr());
+                }
+                controller.setComponentHandler(null_mut());
+                controller.terminate();
+                component.terminate();
+            }
+            return Err(error);
         }
 
         Ok(Self {

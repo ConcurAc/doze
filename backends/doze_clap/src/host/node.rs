@@ -158,3 +158,46 @@ unsafe extern "C" fn events_try_push(
 ) -> bool {
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::{c_char, c_void};
+
+    use super::*;
+
+    static LATENCY_EXT: clap_plugin_latency = clap_plugin_latency {
+        get: Some(fake_get_latency),
+    };
+
+    unsafe extern "C" fn fake_get_latency(_plugin: *const clap_plugin) -> u32 {
+        128
+    }
+
+    unsafe extern "C" fn fake_get_extension(
+        _plugin: *const clap_plugin,
+        id: *const c_char,
+    ) -> *const c_void {
+        // SAFETY: the plugin calls `get_extension` with a valid C string id.
+        let id = unsafe { std::ffi::CStr::from_ptr(id) };
+        if id == CLAP_EXT_LATENCY {
+            &LATENCY_EXT as *const clap_plugin_latency as *const c_void
+        } else {
+            null()
+        }
+    }
+
+    #[test]
+    fn latency_comes_from_extension() {
+        // SAFETY: zero-initialized `clap_plugin`; only `get_extension` is read.
+        let mut plugin: clap_plugin = unsafe { std::mem::zeroed() };
+        plugin.get_extension = Some(fake_get_extension);
+        assert_eq!(plugin_latency(&plugin), 128);
+    }
+
+    #[test]
+    fn latency_defaults_to_zero_without_extension() {
+        // SAFETY: zero-initialized `clap_plugin`; `get_extension` is null.
+        let plugin: clap_plugin = unsafe { std::mem::zeroed() };
+        assert_eq!(plugin_latency(&plugin), 0);
+    }
+}
