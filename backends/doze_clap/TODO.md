@@ -32,7 +32,7 @@ Plugin-side interfaces declared with `doze_clap::export!` and queried by the hos
 
 - [x] `audio-ports` — query and validate the plugin's port layout
 - [x] `gui` — create, embed and resize the plugin window
-- [ ] `params` — currently only validated; no automation events are sent
+- [x] `params` — query, set, and deliver events to the audio process
 - [ ] `state` — no save/restore
 - [ ] `state-context` — no save/restore
 - [ ] `note-ports` — no note routing

@@ -35,11 +35,12 @@ impl ClapInstance {
         sample_rate: f64,
         channels: usize,
         frames: usize,
+        class: usize,
     ) -> Result<Self, HostError> {
         if channels == 0 || frames == 0 {
             return Err(HostError::Load("channels and frames must be > 0".into()));
         }
-        let inner = RawClapPlugin::create(library, sample_rate, channels, frames)?;
+        let inner = RawClapPlugin::create(library, sample_rate, channels, frames, class)?;
         Ok(Self { inner, channels })
     }
 
@@ -51,6 +52,11 @@ impl ClapInstance {
     /// Run the plugin's process callback.
     pub(crate) fn process(&self, process: &clap_process) {
         self.inner.process(process);
+    }
+
+    /// Drain queued parameter events into `out`.
+    pub(crate) fn take_param_events(&self, out: &mut [clap_sys::events::clap_event_param_value]) -> usize {
+        self.inner.take_param_events(out)
     }
 
     /// The plugin's reported latency, or `0`.
@@ -76,13 +82,5 @@ impl ClapInstance {
     /// The plugin's state, if it exposes `clap.state`.
     pub fn state(&self) -> Option<super::state::ClapState> {
         super::state::ClapState::new(self.inner.clone())
-    }
-
-    /// Install the sink that receives this instance's GUI requests
-    /// (`clap_host_gui` resize/show/hide/close callbacks).
-    ///
-    /// Call once, before showing the editor. Later calls are ignored.
-    pub fn set_gui_host(&self, host: Arc<dyn doze_host::GuiHost>) {
-        self.inner.set_gui_host(host);
     }
 }

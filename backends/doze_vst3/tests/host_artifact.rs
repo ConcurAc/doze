@@ -56,6 +56,34 @@ fn processes_artifact_when_present() {
 }
 
 #[test]
+fn param_change_reaches_audio_when_artifact_present() {
+    use doze_graph::{Block, BlockMut, Node};
+    use doze_host::HostParams;
+    let Ok(path) = std::env::var("DOZE_TEST_VST3") else {
+        return;
+    };
+    let _guard = ARTIFACT_LOCK.lock().unwrap();
+    let lib = Vst3::load(Path::new(&path)).unwrap();
+    let inst = Vst3::instantiate(&lib, 48_000.0, 2, 512).unwrap();
+    let params = Vst3::params(&inst).expect("params");
+    let info = params.info(0).expect("one param");
+    assert!(params.set(info.id, 0.0), "param set applies");
+    let mut node = Vst3Node::new(inst);
+
+    let input = [0.5f32; 1024];
+    let mut output = [1.0f32; 1024];
+    let ib = Block::new(&input, 2, 512).unwrap();
+    let ob = BlockMut::new(&mut output, 2, 512).unwrap();
+    node.process(ib, ob);
+
+    assert!(
+        output.iter().all(|s| s.abs() < 0.05),
+        "param change reached audio: {:?}",
+        &output[..4]
+    );
+}
+
+#[test]
 fn one_library_many_instances() {
     let Ok(path) = std::env::var("DOZE_TEST_VST3") else {
         return;

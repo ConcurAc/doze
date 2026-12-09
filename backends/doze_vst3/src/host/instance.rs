@@ -6,10 +6,12 @@
 
 use std::sync::Arc;
 
-use doze_host::{GuiHost, HostError};
+use doze_host::HostError;
+use vst3::Steinberg::TUID;
 
 use super::gui::Vst3Gui;
 use super::library::Vst3Library;
+use super::param_changes::HostParamChanges;
 use super::params::Vst3Params;
 use super::raw::RawVst3Plugin;
 use super::state::Vst3State;
@@ -25,12 +27,21 @@ impl Vst3Instance {
         sample_rate: f64,
         channels: usize,
         frames: usize,
+        component_cid: TUID,
+        controller_cid: TUID,
     ) -> Result<Self, HostError> {
         if channels == 0 || frames == 0 {
             return Err(HostError::Load("channels and frames must be > 0".into()));
         }
         Ok(Self {
-            inner: RawVst3Plugin::create(library, sample_rate, channels, frames)?,
+            inner: RawVst3Plugin::create(
+                library,
+                sample_rate,
+                channels,
+                frames,
+                component_cid,
+                controller_cid,
+            )?,
         })
     }
 
@@ -39,11 +50,19 @@ impl Vst3Instance {
         self.inner.channels()
     }
 
-    /// Install the sink that receives this instance's GUI resize requests.
-    ///
-    /// Call once, before [`gui`](Self::gui). Later calls are ignored.
-    pub fn set_gui_host(&self, host: Arc<dyn GuiHost>) {
-        self.inner.set_gui_host(host);
+    /// Number of parameters the controller exposes.
+    pub(crate) fn param_count(&self) -> usize {
+        self.inner.param_count()
+    }
+
+    /// Drain queued parameter changes into `out`.
+    pub(crate) fn take_param_events(&self, out: &mut [(u32, f64)]) -> usize {
+        self.inner.take_param_events(out)
+    }
+
+    /// Collect the plugin's output parameter changes for the control thread.
+    pub(crate) fn collect_output(&self, changes: &HostParamChanges) {
+        self.inner.collect_output(changes);
     }
 
     /// The plugin's parameters, if the controller exposes any.

@@ -5,11 +5,11 @@
 #![allow(unsafe_code)]
 
 use std::{
-    cell::Cell,
+    collections::HashMap,
     ffi::{CStr, CString, c_char, c_void},
-    path::Path,
+    path::{Path, PathBuf},
     ptr::null,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
     thread::{self, ThreadId},
 };
 
@@ -26,7 +26,7 @@ use clap_sys::{
     version::CLAP_VERSION,
 };
 
-use doze_host::{HostError, PluginDescriptor};
+use doze_host::{GuiHost, HostCallbacks, HostError, LogLevel, PluginDescriptor};
 
 use super::instance::ClapInstance;
 
@@ -36,6 +36,9 @@ pub struct ClapLibrary {
     _library: libloading::Library,
     entry: *const clap_plugin_entry,
     pub(crate) factory: *const clap_plugin_factory,
+    // Host sinks installed once, before instances are created.
+    gui_host: OnceLock<Arc<dyn GuiHost>>,
+    callbacks: OnceLock<Arc<dyn HostCallbacks>>,
 }
 
 // SAFETY: the library is initialised once and never mutated afterwards; the raw
@@ -48,11 +51,26 @@ impl ClapLibrary {
     /// Open `path` and call the CLAP entry `init` once.
     ///
     /// `path` may be a `.clap` file or a bundle directory; bundles are resolved
-    /// to their inner library first.
+    /// to their inner library first. Loads of the same module share one
+    /// `ClapLibrary` while any instance of it lives, so `init` runs once per
+    /// module instead of once per load.
     pub fn load(path: &Path) -> Result<Arc<Self>, HostError> {
+        static CACHE: OnceLock<Mutex<HashMap<PathBuf, Weak<ClapLibrary>>>> = OnceLock::new();
         let binary = doze_host::discovery::resolve_binary(path)
             .ok_or_else(|| HostError::Load(format!("no library in {}", path.display())))?;
-        let path = binary.as_path();
+        let canon = std::fs::canonicalize(&binary).unwrap_or_else(|_| binary.clone());
+
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut cache = cache.lock().unwrap();
+        if let Some(library) = cache.get(&canon).and_then(Weak::upgrade) {
+            return Ok(library);
+        }
+        let library = Self::load_uncached(&canon)?;
+        cache.insert(canon, Arc::downgrade(&library));
+        Ok(library)
+    }
+
+    fn load_uncached(path: &Path) -> Result<Arc<Self>, HostError> {
         // SAFETY: `path` was supplied by the caller; opening a shared library
         // is unsafe only against concurrent mutation of the file.
         let library = unsafe { libloading::Library::new(path) }
@@ -98,7 +116,27 @@ impl ClapLibrary {
             _library: library,
             entry,
             factory: factory as *const clap_plugin_factory,
+            gui_host: OnceLock::new(),
+            callbacks: OnceLock::new(),
         }))
+    }
+
+    /// Install the GUI-request sink for every future instance. Later calls ignored.
+    pub fn set_gui_host(&self, host: Arc<dyn GuiHost>) {
+        let _ = self.gui_host.set(host);
+    }
+
+    /// Install the restart/process/callback sink for every future instance.
+    pub fn set_callbacks(&self, callbacks: Arc<dyn HostCallbacks>) {
+        let _ = self.callbacks.set(callbacks);
+    }
+
+    pub(crate) fn gui_host(&self) -> Option<Arc<dyn GuiHost>> {
+        self.gui_host.get().cloned()
+    }
+
+    pub(crate) fn callbacks(&self) -> Option<Arc<dyn HostCallbacks>> {
+        self.callbacks.get().cloned()
     }
 
     /// Create, validate and activate the first plugin descriptor.
@@ -108,7 +146,18 @@ impl ClapLibrary {
         channels: usize,
         frames: usize,
     ) -> Result<ClapInstance, HostError> {
-        ClapInstance::create(self.clone(), sample_rate, channels, frames)
+        self.instantiate_class(sample_rate, channels, frames, 0)
+    }
+
+    /// Create, validate and activate the plugin descriptor at `class`.
+    pub fn instantiate_class(
+        self: &Arc<Self>,
+        sample_rate: f64,
+        channels: usize,
+        frames: usize,
+        class: usize,
+    ) -> Result<ClapInstance, HostError> {
+        ClapInstance::create(self.clone(), sample_rate, channels, frames, class)
     }
 
     /// Metadata for every plugin in the library, without instantiation.
@@ -181,41 +230,56 @@ pub(crate) fn host_config(data: *mut c_void) -> clap_host {
         url: c"https://github.com/ConcurAc/doze".as_ptr(),
         version: c"0.1.0".as_ptr(),
         get_extension: Some(host_get_extension),
-        request_restart: Some(host_noop),
-        request_process: Some(host_noop),
-        request_callback: Some(host_noop),
+        request_restart: Some(host_request_restart),
+        request_process: Some(host_request_process),
+        request_callback: Some(host_request_callback),
     }
 }
 
 /// Per-instance host state reachable from the CLAP host callbacks.
 pub(crate) struct HostData {
     main_thread: ThreadId,
-    audio_thread: Cell<Option<ThreadId>>,
-    gui_host: OnceLock<Arc<dyn doze_host::GuiHost>>,
+    // Set once by the first process call; `OnceLock` keeps plugin-side reads
+    // race-free without a lock.
+    audio_thread: OnceLock<ThreadId>,
+    gui_host: OnceLock<Arc<dyn GuiHost>>,
+    callbacks: OnceLock<Arc<dyn HostCallbacks>>,
 }
 
 impl HostData {
     pub(crate) fn new() -> Self {
         Self {
             main_thread: thread::current().id(),
-            audio_thread: Cell::new(None),
+            audio_thread: OnceLock::new(),
             gui_host: OnceLock::new(),
+            callbacks: OnceLock::new(),
         }
     }
 
     /// Record the first thread that renders this instance as the audio thread.
     pub(crate) fn mark_audio_thread(&self) {
-        self.audio_thread.set(Some(thread::current().id()));
+        let _ = self.audio_thread.set(thread::current().id());
     }
 
     /// Install the sink that receives this instance's GUI requests.
-    pub(crate) fn set_gui_host(&self, host: Arc<dyn doze_host::GuiHost>) {
+    pub(crate) fn set_gui_host(&self, host: Arc<dyn GuiHost>) {
         let _ = self.gui_host.set(host);
     }
 
     /// The installed GUI-request sink, if the host set one.
-    pub(crate) fn gui_host(&self) -> Option<&Arc<dyn doze_host::GuiHost>> {
+    pub(crate) fn gui_host(&self) -> Option<&Arc<dyn GuiHost>> {
         self.gui_host.get()
+    }
+
+    /// Install the sink that receives this instance's restart/process/callback
+    /// requests.
+    pub(crate) fn set_callbacks(&self, callbacks: Arc<dyn HostCallbacks>) {
+        let _ = self.callbacks.set(callbacks);
+    }
+
+    /// The installed request sink, if the host set one.
+    pub(crate) fn callbacks(&self) -> Option<&Arc<dyn HostCallbacks>> {
+        self.callbacks.get()
     }
 }
 
@@ -265,29 +329,40 @@ unsafe extern "C" fn host_get_extension(
     null()
 }
 
-/// `clap_host_log.log` callback; prints plugin log messages.
+/// `clap_host_log.log` callback; forwards plugin log messages to the host's
+/// log sink without formatting or allocating.
+///
+/// The plugin may log from the audio thread, so this callback only borrows the
+/// message and hands it to [`HostCallbacks::log`].
 ///
 /// # Safety
-/// `msg` must be null or a valid NUL-terminated C string.
+/// `host` must be a valid `clap_host` with `HostData` in `host_data`; `msg`
+/// must be null or a valid NUL-terminated C string.
 unsafe extern "C" fn host_log(
-    _host: *const clap_host,
+    host: *const clap_host,
     severity: i32,
     msg: *const c_char,
 ) {
+    use clap_sys::ext::log::{
+        CLAP_LOG_DEBUG, CLAP_LOG_ERROR, CLAP_LOG_FATAL, CLAP_LOG_INFO, CLAP_LOG_WARNING,
+    };
     if msg.is_null() {
         return;
     }
     let level = match severity {
-        clap_sys::ext::log::CLAP_LOG_DEBUG => "debug",
-        clap_sys::ext::log::CLAP_LOG_INFO => "info",
-        clap_sys::ext::log::CLAP_LOG_WARNING => "warn",
-        clap_sys::ext::log::CLAP_LOG_ERROR => "error",
-        clap_sys::ext::log::CLAP_LOG_FATAL => "fatal",
-        _ => "log",
+        CLAP_LOG_DEBUG => LogLevel::Debug,
+        CLAP_LOG_INFO => LogLevel::Info,
+        CLAP_LOG_WARNING => LogLevel::Warn,
+        CLAP_LOG_ERROR => LogLevel::Error,
+        CLAP_LOG_FATAL => LogLevel::Fatal,
+        _ => LogLevel::Debug,
     };
-    // SAFETY: `msg` is non-null and a valid NUL-terminated string.
-    let msg = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
-    eprintln!("[clap:{level}] {msg}");
+    // SAFETY: `host` is valid per the callback contract.
+    let Some(callbacks) = (unsafe { host_data(host) }).and_then(HostData::callbacks) else {
+        return;
+    };
+    // SAFETY: `msg` is non-null and a valid NUL-terminated string for the call.
+    callbacks.log(level, unsafe { CStr::from_ptr(msg) });
 }
 
 /// `clap_host_thread_check.is_main_thread` callback.
@@ -306,14 +381,43 @@ unsafe extern "C" fn is_main_thread(host: *const clap_host) -> bool {
 unsafe extern "C" fn is_audio_thread(host: *const clap_host) -> bool {
     // SAFETY: `host` is valid per the caller contract.
     unsafe { host_data(host) }
-        .is_some_and(|d| d.audio_thread.get() == Some(thread::current().id()))
+        .is_some_and(|d| d.audio_thread.get() == Some(&thread::current().id()))
 }
 
-/// No-op `clap_host` callback used for the request-* hooks.
+/// Host-side `clap.gui` vtable the plugin calls back into.
+
+/// `clap_host.request_restart` callback.
 ///
 /// # Safety
-/// `_host` is unused; any pointer is accepted.
-unsafe extern "C" fn host_noop(_host: *const clap_host) {}
+/// Called by the CLAP plugin with a valid `clap_host`.
+unsafe extern "C" fn host_request_restart(host: *const clap_host) {
+    // SAFETY: `host` is valid per the callback contract.
+    if let Some(callbacks) = unsafe { host_data(host) }.and_then(HostData::callbacks) {
+        callbacks.restart();
+    }
+}
+
+/// `clap_host.request_process` callback.
+///
+/// # Safety
+/// Called by the CLAP plugin with a valid `clap_host`.
+unsafe extern "C" fn host_request_process(host: *const clap_host) {
+    // SAFETY: `host` is valid per the callback contract.
+    if let Some(callbacks) = unsafe { host_data(host) }.and_then(HostData::callbacks) {
+        callbacks.process();
+    }
+}
+
+/// `clap_host.request_callback` callback.
+///
+/// # Safety
+/// Called by the CLAP plugin with a valid `clap_host`.
+unsafe extern "C" fn host_request_callback(host: *const clap_host) {
+    // SAFETY: `host` is valid per the callback contract.
+    if let Some(callbacks) = unsafe { host_data(host) }.and_then(HostData::callbacks) {
+        callbacks.callback();
+    }
+}
 
 /// Host-side `clap.gui` vtable the plugin calls back into.
 static HOST_GUI: clap_host_gui = clap_host_gui {
@@ -328,7 +432,12 @@ static HOST_GUI: clap_host_gui = clap_host_gui {
 ///
 /// # Safety
 /// Called by the CLAP plugin with a valid `clap_host`.
-unsafe extern "C" fn host_resize_hints_changed(_host: *const clap_host) {}
+unsafe extern "C" fn host_resize_hints_changed(host: *const clap_host) {
+    // SAFETY: `host` is valid per the callback contract.
+    if let Some(gui) = unsafe { host_data(host) }.and_then(HostData::gui_host) {
+        gui.resize_hints_changed();
+    }
+}
 
 /// `clap_host_gui.request_resize` callback.
 ///

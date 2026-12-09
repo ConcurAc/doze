@@ -72,9 +72,11 @@ impl ParamInfo {
 /// Values passed to and returned from [`get`](Self::get) and [`set`](Self::set)
 /// are normalized to `0..=1`; use [`ParamInfo::denormalize`] for plain values.
 ///
-/// Backends that cannot apply a change directly (CLAP routes changes through
-/// the audio process) return `false` from [`set`](Self::set) and leave the
-/// value unchanged.
+/// Backends that cannot apply a change synchronously (CLAP routes changes
+/// through the audio process) queue it and return `true`; the value lands on
+/// the next process block. [`set`](Self::set) is a control-thread call and may
+/// allocate: never call it from the audio thread. All methods may be called
+/// from one control thread; the backends' event queues are single-producer.
 pub trait HostParams {
     /// Number of parameters.
     fn count(&self) -> usize;

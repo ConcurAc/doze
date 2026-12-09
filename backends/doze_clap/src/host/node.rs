@@ -5,7 +5,10 @@
 //! dispatch happens in [`super::raw`].
 #![deny(unsafe_code)]
 
-use std::ptr::{null, null_mut};
+use std::{
+    ffi::c_void,
+    ptr::{null, null_mut},
+};
 
 use clap_sys::{
     audio_buffer::clap_audio_buffer,
@@ -26,6 +29,7 @@ pub struct ClapNode {
     out_buffer: clap_audio_buffer,
     in_events: clap_input_events,
     out_events: clap_output_events,
+    event_buf: raw::InputEventBuf,
 }
 
 // SAFETY: `ClapNode` owns its `ClapInstance` and only shares raw pointers that
@@ -69,6 +73,9 @@ impl ClapNode {
                 ctx: null_mut(),
                 try_push: Some(raw::events_try_push),
             },
+            event_buf: raw::InputEventBuf {
+                events: Vec::with_capacity(64),
+            },
         }
     }
 }
@@ -89,6 +96,13 @@ impl Node<f32> for ClapNode {
             };
             self.output_ptrs[c] = dst.as_mut_ptr();
         }
+
+        // Drain queued parameter changes into the input event table, then hand
+        // the plugin a live view of it for this block.
+        self.event_buf.clear();
+        let count = self.instance.take_param_events(&mut self.event_buf.events);
+        self.event_buf.events.truncate(count);
+        self.in_events.ctx = &self.event_buf as *const raw::InputEventBuf as *mut c_void;
 
         let process = clap_process {
             steady_time: -1,

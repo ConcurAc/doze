@@ -63,6 +63,9 @@ pub trait GuiHost: Send + Sync {
     /// The plugin's window was closed by the user; `destroyed` reports whether
     /// the plugin destroyed the window itself.
     fn closed(&self, destroyed: bool);
+
+    /// The plugin's resize constraints changed; re-query them. Default: ignored.
+    fn resize_hints_changed(&self) {}
 }
 
 /// A plugin window controlled by the host.

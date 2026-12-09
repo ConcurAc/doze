@@ -1,16 +1,16 @@
 //! `IComponentHandler` the host installs on a plugin's edit controller.
 //!
 //! A plugin's editor reports knob moves through `performEdit`; the host writes
-//! them back into the controller so its parameter state stays in sync.
+//! them back into the controller so its parameter state stays in sync. A
+//! plugin's `restartComponent` forwards to the installed [`HostCallbacks`].
 //!
 //! This is an inbound host callback, so `unsafe` is allowed here.
-//!
-//! ponytail: DSP-side automation (feeding `IProcessData::inputParameterChanges`
-//! into the component) is not wired yet. Add when a plugin needs parameter
-//! changes to reach its audio processing rather than just its editor.
 
 #![allow(unsafe_code)]
 
+use std::sync::Arc;
+
+use doze_host::HostCallbacks;
 use vst3::Steinberg::{int32, kResultOk, tresult};
 use vst3::Steinberg::Vst::{
     IComponentHandler, IComponentHandlerTrait, IEditController, IEditControllerTrait, ParamID,
@@ -21,11 +21,18 @@ use vst3::{Class, ComPtr};
 /// Host-side parameter handler for one controller.
 pub(crate) struct HostComponentHandler {
     controller: ComPtr<IEditController>,
+    callbacks: Option<Arc<dyn HostCallbacks>>,
 }
 
 impl HostComponentHandler {
-    pub(crate) fn new(controller: ComPtr<IEditController>) -> Self {
-        Self { controller }
+    pub(crate) fn new(
+        controller: ComPtr<IEditController>,
+        callbacks: Option<Arc<dyn HostCallbacks>>,
+    ) -> Self {
+        Self {
+            controller,
+            callbacks,
+        }
     }
 }
 
@@ -59,6 +66,9 @@ impl IComponentHandlerTrait for HostComponentHandler {
     /// # Safety
     /// Follows the VST3 COM contract for this callback.
     unsafe fn restartComponent(&self, _flags: int32) -> tresult {
+        if let Some(callbacks) = &self.callbacks {
+            callbacks.restart();
+        }
         kResultOk
     }
 }
@@ -93,7 +103,7 @@ mod tests {
             unsafe { ComPtr::<IEditController>::from_raw(ptr as *mut IEditController) }.unwrap();
         assert_eq!(unsafe { controller.initialize(null_mut()) }, kResultOk);
 
-        let handler = HostComponentHandler::new(controller.clone());
+        let handler = HostComponentHandler::new(controller.clone(), None);
         let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
         assert_eq!(
             // SAFETY: pointer validity follows the VST3 contract at this call site.

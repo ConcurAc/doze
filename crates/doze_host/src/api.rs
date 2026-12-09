@@ -8,11 +8,11 @@
 //! Generic host code is written once against `A: HostApi`; the backend's
 //! concrete types arrive through the associated types.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use crate::{
-    descriptor::PluginDescriptor, error::HostError, params::HostParams, state::HostState,
-    window::HostGui,
+    callbacks::HostCallbacks, descriptor::PluginDescriptor, error::HostError, params::HostParams,
+    state::HostState, window::{GuiHost, HostGui},
 };
 
 /// A plugin format a host can load and run.
@@ -42,12 +42,24 @@ pub trait HostApi: Sized {
     /// Open a library and run the format's one-time entry `init`.
     fn load(path: &Path) -> Result<Self::Library, HostError>;
 
-    /// Create, validate and activate one instance from `library`.
+    /// Create, validate and activate the first class in `library`.
     fn instantiate(
         library: &Self::Library,
         sample_rate: f64,
         channels: usize,
         frames: usize,
+    ) -> Result<Self::Instance, HostError> {
+        Self::instantiate_class(library, sample_rate, channels, frames, 0)
+    }
+
+    /// Create, validate and activate the class at `class`, matching the order
+    /// of [`descriptors`](Self::descriptors).
+    fn instantiate_class(
+        library: &Self::Library,
+        sample_rate: f64,
+        channels: usize,
+        frames: usize,
+        class: usize,
     ) -> Result<Self::Instance, HostError>;
 
     /// Metadata for every plugin class in `library`, without instantiating.
@@ -64,4 +76,12 @@ pub trait HostApi: Sized {
 
     /// Wrap an activated instance as a graph node.
     fn node(instance: Self::Instance) -> Self::Node;
+
+    /// Install the sink that receives GUI requests (resize/show/hide/close).
+    /// Call once, before creating instances from `library`.
+    fn set_gui_host(library: &Self::Library, host: Arc<dyn GuiHost>);
+
+    /// Install the sink that receives restart/process/callback requests.
+    /// Call once, before creating instances from `library`.
+    fn set_host_callbacks(library: &Self::Library, callbacks: Arc<dyn HostCallbacks>);
 }

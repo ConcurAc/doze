@@ -111,6 +111,17 @@ impl HostApi for Fake {
     ) -> Result<Self::Instance, HostError> {
         Ok(FakeInst { channels })
     }
+    fn instantiate_class(
+        _l: &Self::Library,
+        _sr: f64,
+        channels: usize,
+        _frames: usize,
+        _class: usize,
+    ) -> Result<Self::Instance, HostError> {
+        Ok(FakeInst { channels })
+    }
+    fn set_gui_host(_l: &Self::Library, _host: std::sync::Arc<dyn GuiHost>) {}
+    fn set_host_callbacks(_l: &Self::Library, _callbacks: std::sync::Arc<dyn HostCallbacks>) {}
     fn descriptors(_l: &Self::Library) -> Vec<PluginDescriptor> {
         vec![PluginDescriptor {
             id: "fake.plugin".into(),

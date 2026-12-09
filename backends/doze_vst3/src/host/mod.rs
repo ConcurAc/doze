@@ -10,6 +10,7 @@ mod handler;
 mod instance;
 mod library;
 mod node;
+mod param_changes;
 mod params;
 mod raw;
 mod state;
@@ -41,13 +42,14 @@ impl doze_host::HostApi for Vst3 {
         Vst3Library::load(path)
     }
 
-    fn instantiate(
+    fn instantiate_class(
         library: &Self::Library,
         sample_rate: f64,
         channels: usize,
         frames: usize,
+        class: usize,
     ) -> Result<Self::Instance, HostError> {
-        library.instantiate(sample_rate, channels, frames)
+        library.instantiate_class(sample_rate, channels, frames, class)
     }
 
     fn descriptors(library: &Self::Library) -> Vec<doze_host::PluginDescriptor> {
@@ -68,5 +70,13 @@ impl doze_host::HostApi for Vst3 {
 
     fn node(instance: Self::Instance) -> Self::Node {
         Vst3Node::new(instance)
+    }
+
+    fn set_gui_host(library: &Self::Library, host: Arc<dyn doze_host::GuiHost>) {
+        library.set_gui_host(host);
+    }
+
+    fn set_host_callbacks(library: &Self::Library, callbacks: Arc<dyn doze_host::HostCallbacks>) {
+        library.set_callbacks(callbacks);
     }
 }

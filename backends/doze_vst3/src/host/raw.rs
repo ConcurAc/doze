@@ -24,17 +24,18 @@ use vst3::Steinberg::Vst::{
 use vst3::Steinberg::{
     FIDString, IBStream,
     IBStream_::IStreamSeekMode_::{kIBSeekCur, kIBSeekEnd, kIBSeekSet},
-    IBStreamTrait, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactoryTrait, ViewRect,
-    int32, int64, kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeWaylandSurfaceID,
+    IBStreamTrait, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactoryTrait, TUID,
+    ViewRect, int32, int64, kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeWaylandSurfaceID,
     kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk, tresult,
 };
 use vst3::{Class, ComPtr, ComWrapper};
 
-use doze_host::{GuiHost, HostError, WindowApi, WindowHandle};
+use doze_host::{GuiHost, HostError, ParamEventQueue, WindowApi, WindowHandle};
 
 use super::frame::Vst3PlugFrame;
 use super::handler::HostComponentHandler;
 use super::library::Vst3Library;
+use super::param_changes::HostParamChanges;
 
 /// A live VST3 plugin: the COM objects handed out by the factory, plus the
 /// host-side handler, refcounted so the `params`/`state`/`gui` handles outlive
@@ -48,6 +49,11 @@ pub(crate) struct RawVst3Plugin {
     handler: ComWrapper<HostComponentHandler>,
     gui_host: OnceLock<Arc<dyn GuiHost>>,
     channels: usize,
+    // Param sets queued by the control thread, drained by the audio thread.
+    events: ParamEventQueue,
+    // Param changes the plugin emitted during process, drained by the control
+    // thread (the controller is not touched from the audio thread).
+    feedback: ParamEventQueue,
     // Kept alive for the plugin's lifetime; dropped last so the module stays
     // mapped until every COM object above has been released.
     #[allow(dead_code)]
@@ -71,13 +77,15 @@ impl RawVst3Plugin {
         sample_rate: f64,
         channels: usize,
         frames: usize,
+        component_cid: TUID,
+        controller_cid: TUID,
     ) -> Result<Arc<Self>, HostError> {
         let factory = library.factory();
         let mut component_ptr: *mut c_void = null_mut();
         // SAFETY: pointer validity follows the VST3 contract at this call site.
         let result = unsafe {
             factory.createInstance(
-                library.component_cid(),
+                component_cid.as_ptr(),
                 IComponent_iid.as_ptr(),
                 &mut component_ptr,
             )
@@ -103,7 +111,7 @@ impl RawVst3Plugin {
         // SAFETY: pointer validity follows the VST3 contract at this call site.
         let result = unsafe {
             factory.createInstance(
-                library.controller_cid(),
+                controller_cid.as_ptr(),
                 IEditController_iid.as_ptr(),
                 &mut controller_ptr,
             )
@@ -123,7 +131,10 @@ impl RawVst3Plugin {
             return Err(HostError::Init);
         }
 
-        let handler = ComWrapper::new(HostComponentHandler::new(controller.clone()));
+        let handler = ComWrapper::new(HostComponentHandler::new(
+            controller.clone(),
+            library.callbacks(),
+        ));
         let handler_ptr = handler
             .to_com_ptr::<IComponentHandler>()
             .ok_or(HostError::Init)?;
@@ -212,8 +223,13 @@ impl RawVst3Plugin {
             audio,
             controller,
             handler,
-            gui_host: OnceLock::new(),
+            gui_host: library
+                .gui_host()
+                .map(OnceLock::from)
+                .unwrap_or_default(),
             channels,
+            events: ParamEventQueue::new(64),
+            feedback: ParamEventQueue::new(64),
             library,
         }))
     }
@@ -223,14 +239,52 @@ impl RawVst3Plugin {
         self.channels
     }
 
-    /// Install the sink for this instance's GUI requests. Later calls ignored.
-    pub(crate) fn set_gui_host(&self, host: Arc<dyn GuiHost>) {
-        let _ = self.gui_host.set(host);
-    }
-
     /// The installed GUI sink, if any.
     fn gui_host(&self) -> Option<Arc<dyn GuiHost>> {
         self.gui_host.get().cloned()
+    }
+
+    /// Queue a normalized parameter change for the next process block.
+    pub(crate) fn queue_param(&self, id: u32, normalized: f64) -> bool {
+        self.events.push(doze_host::ParamEvent {
+            id,
+            value: normalized,
+        })
+    }
+
+    /// Drain queued parameter changes into `out`, returning how many were
+    /// written.
+    pub(crate) fn take_param_events(&self, out: &mut [(u32, f64)]) -> usize {
+        let mut written = 0;
+        while written < out.len() {
+            let Some(event) = self.events.pop() else {
+                break;
+            };
+            out[written] = (event.id, event.value);
+            written += 1;
+        }
+        written
+    }
+
+    /// Collect the plugin's output parameter changes for the control thread.
+    ///
+    /// Runs on the audio thread, so it only enqueues: the controller is
+    /// updated by [`drain_feedback`](Self::drain_feedback) instead of here.
+    pub(crate) fn collect_output(&self, changes: &HostParamChanges) {
+        changes.each_output(|id, value| {
+            let _ = self.feedback.push(doze_host::ParamEvent { id, value });
+        });
+    }
+
+    /// Apply queued plugin parameter changes to the controller. Control thread
+    /// only; safe to call from every parameter accessor.
+    pub(crate) fn drain_feedback(&self) {
+        while let Some(event) = self.feedback.pop() {
+            // SAFETY: pointer validity follows the VST3 contract at this call site.
+            unsafe {
+                self.controller.setParamNormalized(event.id, event.value);
+            }
+        }
     }
 
     // -- parameters ---------------------------------------------------------
@@ -261,22 +315,26 @@ impl RawVst3Plugin {
 
     /// Current normalized value of parameter `id`.
     pub(crate) fn param_get(&self, id: u32) -> f64 {
+        self.drain_feedback();
         // SAFETY: pointer validity follows the VST3 contract at this call site.
         unsafe { self.controller.getParamNormalized(id) }
     }
 
-    /// Set parameter `id` to a normalized value. Returns whether the plugin
-    /// accepted it.
+    /// Set parameter `id` to a normalized value. Updates the controller (so the
+    /// editor and [`param_get`](Self::param_get) reflect it now) and queues the
+    /// change for the component's next audio process block. Returns whether
+    /// both applied.
     pub(crate) fn param_set(&self, id: u32, normalized: f64) -> bool {
+        self.drain_feedback();
+        let normalized = normalized.clamp(0.0, 1.0);
         // SAFETY: pointer validity follows the VST3 contract at this call site.
-        (unsafe {
-            self.controller
-                .setParamNormalized(id, normalized.clamp(0.0, 1.0))
-        }) == kResultOk
+        let applied = unsafe { self.controller.setParamNormalized(id, normalized) } == kResultOk;
+        applied && self.queue_param(id, normalized)
     }
 
     /// Render parameter `id` at a normalized value as text.
     pub(crate) fn param_text(&self, id: u32, normalized: f64) -> Option<String> {
+        self.drain_feedback();
         let mut buf = [0u16; 128];
         // SAFETY: pointer validity follows the VST3 contract at this call site.
         if unsafe {
@@ -729,7 +787,9 @@ mod tests {
             return;
         };
         let library = Vst3Library::load(std::path::Path::new(&path)).unwrap();
-        let plugin = RawVst3Plugin::create(library, 48_000.0, 2, 512).unwrap();
+        let (component_cid, controller_cid) = library.class_pair(0).unwrap();
+        let plugin =
+            RawVst3Plugin::create(library, 48_000.0, 2, 512, component_cid, controller_cid).unwrap();
         let count = plugin.param_count();
         if count == 0 {
             return;

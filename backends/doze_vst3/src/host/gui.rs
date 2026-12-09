@@ -38,6 +38,8 @@ impl HostGui for Vst3Gui {
     }
 
     fn show(&self) -> bool {
+        // VST3 has no show callback: the view is visible as soon as the host
+        // attaches its parent window, so there is nothing left to do here.
         true
     }
 

@@ -1,11 +1,9 @@
 //! Host-side view of a CLAP plugin's `clap.params` extension.
 //!
-//! CLAP has no direct parameter setter: changes reach the plugin through the
-//! audio process parameter-change queue. Until that queue exists, [`set`]
-//! reports `false` and the plugin keeps its current value.
-//!
-//! This module is safe: all plugin callback dispatch happens in
-//! [`super::raw`].
+//! CLAP has no direct parameter setter: [`set`] enqueues a param-value event
+//! that the plugin applies during the next audio process block, so the change
+//! lands on the audio thread. This module is safe: all plugin callback
+//! dispatch happens in [`super::raw`].
 //!
 //! [`set`]: doze_host::HostParams::set
 #![deny(unsafe_code)]
@@ -71,9 +69,15 @@ impl HostParams for ClapParams {
         self.raw.param_value(id, &mut plain).then_some(info.normalize(plain))
     }
 
-    fn set(&self, _id: ParamId, _normalized: f64) -> bool {
-        // CLAP applies parameter changes through the audio process queue.
-        false
+    fn set(&self, id: ParamId, normalized: f64) -> bool {
+        // CLAP applies changes through the audio process param-event queue.
+        let Some(index) = self.index_of(id) else {
+            return false;
+        };
+        let Some(info) = self.info_at(index) else {
+            return false;
+        };
+        self.raw.queue_param(id, info.denormalize(normalized))
     }
 
     fn value_to_text(&self, id: ParamId, normalized: f64) -> Option<String> {

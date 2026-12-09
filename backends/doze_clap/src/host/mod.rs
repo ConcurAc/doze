@@ -39,13 +39,14 @@ impl doze_host::HostApi for Clap {
         ClapLibrary::load(path)
     }
 
-    fn instantiate(
+    fn instantiate_class(
         library: &Self::Library,
         sample_rate: f64,
         channels: usize,
         frames: usize,
+        class: usize,
     ) -> Result<Self::Instance, HostError> {
-        library.instantiate(sample_rate, channels, frames)
+        library.instantiate_class(sample_rate, channels, frames, class)
     }
 
     fn descriptors(library: &Self::Library) -> Vec<doze_host::PluginDescriptor> {
@@ -66,5 +67,13 @@ impl doze_host::HostApi for Clap {
 
     fn node(instance: Self::Instance) -> Self::Node {
         ClapNode::new(instance)
+    }
+
+    fn set_gui_host(library: &Self::Library, host: Arc<dyn doze_host::GuiHost>) {
+        library.set_gui_host(host);
+    }
+
+    fn set_host_callbacks(library: &Self::Library, callbacks: Arc<dyn doze_host::HostCallbacks>) {
+        library.set_callbacks(callbacks);
     }
 }

@@ -15,7 +15,10 @@ use std::{
 };
 
 use clap_sys::{
-    events::{clap_event_header, clap_input_events, clap_output_events},
+    events::{
+        CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, clap_event_header,
+        clap_event_param_value, clap_input_events, clap_output_events,
+    },
     ext::{
         audio_ports::{CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports},
         gui::{CLAP_EXT_GUI, clap_gui_resize_hints, clap_plugin_gui, clap_window, clap_window_handle},
@@ -30,7 +33,7 @@ use clap_sys::{
     string_sizes::{CLAP_NAME_SIZE, CLAP_PATH_SIZE},
 };
 
-use doze_host::{GuiResizeHints, HostError, WindowApi, WindowHandle};
+use doze_host::{GuiResizeHints, HostError, ParamEvent, ParamEventQueue, WindowApi, WindowHandle};
 
 use super::library::{ClapLibrary, HostData, host_config};
 
@@ -46,6 +49,8 @@ pub(crate) struct RawClapPlugin {
     host: Box<clap_host>,
     host_data: Box<HostData>,
     active: Cell<bool>,
+    // Param sets queued by the control thread, drained by the audio thread.
+    events: ParamEventQueue,
 }
 
 // SAFETY: the plugin pointer is valid for the `RawClapPlugin`'s lifetime, which
@@ -63,6 +68,7 @@ impl RawClapPlugin {
         sample_rate: f64,
         channels: usize,
         frames: usize,
+        class: usize,
     ) -> Result<Arc<Self>, HostError> {
         // SAFETY: `library.factory` is a valid CLAP factory for the library's
         // lifetime (guaranteed by `ClapLibrary`).
@@ -71,12 +77,14 @@ impl RawClapPlugin {
         // SAFETY: `get_plugin_count` is a valid factory callback.
         let count =
             unsafe { factory.get_plugin_count.ok_or(HostError::NoPlugin)?(library.factory) };
-        if count == 0 {
+        if class as u32 >= count {
             return Err(HostError::NoPlugin);
         }
         // SAFETY: `get_plugin_descriptor` is a valid factory callback.
         let descriptor = unsafe {
-            factory.get_plugin_descriptor.ok_or(HostError::NoPlugin)?(library.factory, 0)
+            factory
+                .get_plugin_descriptor
+                .ok_or(HostError::NoPlugin)?(library.factory, class as u32)
         };
         if descriptor.is_null() {
             return Err(HostError::NoPlugin);
@@ -85,6 +93,12 @@ impl RawClapPlugin {
         let desc = unsafe { &*descriptor };
 
         let host_data = Box::new(HostData::new());
+        if let Some(gui_host) = library.gui_host() {
+            host_data.set_gui_host(gui_host);
+        }
+        if let Some(callbacks) = library.callbacks() {
+            host_data.set_callbacks(callbacks);
+        }
         let host = Box::new(host_config(&*host_data as *const HostData as *mut c_void));
         let create = factory.create_plugin.ok_or(HostError::NoPlugin)?;
         // SAFETY: `create` is the factory callback; `library.factory`, `host`,
@@ -100,6 +114,7 @@ impl RawClapPlugin {
             host,
             host_data,
             active: Cell::new(false),
+            events: ParamEventQueue::new(64),
         });
 
         inner.validate_ports(channels)?;
@@ -193,9 +208,38 @@ impl RawClapPlugin {
         self.host_data.mark_audio_thread();
     }
 
-    /// Install the sink that receives this instance's GUI requests.
-    pub(crate) fn set_gui_host(&self, host: Arc<dyn doze_host::GuiHost>) {
-        self.host_data.set_gui_host(host);
+    /// Queue a plain-value parameter change for the next process block.
+    pub(crate) fn queue_param(&self, id: u32, plain: f64) -> bool {
+        self.events.push(ParamEvent { id, value: plain })
+    }
+
+    /// Drain queued parameter changes into `out` as CLAP param-value events.
+    /// Returns how many were written.
+    pub(crate) fn take_param_events(&self, out: &mut [clap_event_param_value]) -> usize {
+        let mut written = 0;
+        while written < out.len() {
+            let Some(event) = self.events.pop() else {
+                break;
+            };
+            out[written] = clap_event_param_value {
+                header: clap_event_header {
+                    size: std::mem::size_of::<clap_event_param_value>() as u32,
+                    time: 0,
+                    space_id: CLAP_CORE_EVENT_SPACE_ID,
+                    type_: CLAP_EVENT_PARAM_VALUE,
+                    flags: 0,
+                },
+                param_id: event.id,
+                cookie: null_mut(),
+                note_id: -1,
+                port_index: -1,
+                channel: -1,
+                key: -1,
+                value: event.value,
+            };
+            written += 1;
+        }
+        written
     }
 
     // -- parameters ---------------------------------------------------------
@@ -623,26 +667,69 @@ unsafe extern "C" fn stream_read(
     n as i64
 }
 
-/// `clap_input_events.size` callback; this host feeds no events.
-///
-/// # Safety
-/// `_list` is unused.
-pub(crate) unsafe extern "C" fn events_size(_list: *const clap_input_events) -> u32 {
-    0
+/// Parameter-event table handed to the plugin as `clap_input_events`; its
+/// `ctx` points here for the duration of one process call.
+pub(crate) struct InputEventBuf {
+    pub(crate) events: Vec<clap_event_param_value>,
 }
 
-/// `clap_input_events.get` callback; always null (no input events).
+impl InputEventBuf {
+    /// Reset the table to hold room for up to [`CAPACITY`] zeroed events.
+    pub(crate) fn clear(&mut self) {
+        self.events.clear();
+        // SAFETY: `clap_event_param_value` is plain data; a zeroed value is a
+        // valid (size-0) event that `take_param_events` fully overwrites.
+        self.events
+            .resize_with(CAPACITY, || unsafe { std::mem::zeroed() });
+    }
+}
+
+/// Maximum parameter changes delivered in one process block.
+pub(crate) const CAPACITY: usize = 64;
+
+/// `clap_input_events.size` callback.
 ///
 /// # Safety
-/// `_list`/`_index` are unused.
+/// `list` is the `clap_input_events` handed to the plugin; its `ctx` points at
+/// the live [`InputEventBuf`] for the duration of the process call.
+pub(crate) unsafe extern "C" fn events_size(list: *const clap_input_events) -> u32 {
+    // SAFETY: `list` is valid per the CLAP contract.
+    let ctx = unsafe { (*list).ctx };
+    if ctx.is_null() {
+        return 0;
+    }
+    // SAFETY: `ctx` is the buffer the host set on this `clap_input_events`.
+    let buf = unsafe { &*(ctx as *const InputEventBuf) };
+    buf.events.len() as u32
+}
+
+/// `clap_input_events.get` callback.
+///
+/// # Safety
+/// `list` is the `clap_input_events` handed to the plugin; its `ctx` points at
+/// the live [`InputEventBuf`] for the duration of the process call.
 pub(crate) unsafe extern "C" fn events_get(
-    _list: *const clap_input_events,
-    _index: u32,
+    list: *const clap_input_events,
+    index: u32,
 ) -> *const clap_event_header {
-    null()
+    // SAFETY: `list` is valid per the CLAP contract.
+    let ctx = unsafe { (*list).ctx };
+    if ctx.is_null() {
+        return null();
+    }
+    // SAFETY: `ctx` is the buffer the host set on this `clap_input_events`.
+    let buf = unsafe { &*(ctx as *const InputEventBuf) };
+    buf.events
+        .get(index as usize)
+        .map_or(null(), |event| &event.header as *const clap_event_header)
 }
 
-/// `clap_output_events.try_push` callback; drops events, reports success.
+/// `clap_output_events.try_push` callback.
+///
+/// ponytail: output events are dropped. CLAP's plugin is its own controller, so
+/// its `params.get_value` already reflects plugin-driven changes; nothing in
+/// the host consumes output events yet. Add a listener sink when a host wants
+/// live automation feedback.
 ///
 /// # Safety
 /// `_list`/`_event` are unused.

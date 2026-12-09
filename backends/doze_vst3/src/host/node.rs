@@ -8,15 +8,28 @@
 use std::ptr::null_mut;
 
 use doze_graph::{Block, BlockMut, Node};
-use vst3::Steinberg::Vst::{AudioBusBuffers, ProcessData, ProcessModes_, SymbolicSampleSizes_};
+use vst3::Steinberg::Vst::{
+    AudioBusBuffers, IParameterChanges, ProcessData, ProcessModes_, SymbolicSampleSizes_,
+};
+use vst3::ComWrapper;
 
 use super::instance::Vst3Instance;
+use super::param_changes::HostParamChanges;
+
+/// Maximum parameter changes sent to (or read from) the plugin per block.
+const MAX_PARAM_EVENTS: usize = 64;
 
 /// A loaded, activated VST3 plugin instance.
 pub struct Vst3Node {
     instance: Vst3Instance,
     input_ptrs: Vec<*mut f32>,
     output_ptrs: Vec<*mut f32>,
+    in_changes: ComWrapper<HostParamChanges>,
+    out_changes: ComWrapper<HostParamChanges>,
+    // Raw interface pointers cached at construction so the audio thread never
+    // re-queries (or panics) per block. Valid while the wrappers are held.
+    in_changes_ptr: *mut IParameterChanges,
+    out_changes_ptr: *mut IParameterChanges,
 }
 
 // SAFETY: `Vst3Node` owns its instance and only stores pointers into its own
@@ -28,10 +41,28 @@ impl Vst3Node {
     /// Wrap an activated instance.
     pub fn new(instance: Vst3Instance) -> Self {
         let channels = instance.channels();
+        let param_count = instance.param_count();
+        // One point per parameter is enough for host sets (they merge);
+        // the plugin may write a ramp of points into the output side.
+        let in_changes = ComWrapper::new(HostParamChanges::new(param_count, 1));
+        let out_changes = ComWrapper::new(HostParamChanges::new(param_count, 16));
+        // Resolve the interface pointers once, off the audio thread.
+        let ptr_of = |changes: &ComWrapper<HostParamChanges>| {
+            changes
+                .as_com_ref::<IParameterChanges>()
+                .expect("IParameterChanges is in the class interface list")
+                .as_ptr()
+        };
+        let in_changes_ptr = ptr_of(&in_changes);
+        let out_changes_ptr = ptr_of(&out_changes);
         Self {
             instance,
             input_ptrs: vec![null_mut(); channels],
             output_ptrs: vec![null_mut(); channels],
+            in_changes,
+            out_changes,
+            in_changes_ptr,
+            out_changes_ptr,
         }
     }
 }
@@ -51,6 +82,16 @@ impl Node<f32> for Vst3Node {
             };
             self.output_ptrs[c] = dst.as_mut_ptr();
         }
+
+        // Stage queued host parameter changes for the component; the plugin's
+        // own changes are queued after processing for the control thread.
+        self.in_changes.reset();
+        let mut events = [(0u32, 0.0f64); MAX_PARAM_EVENTS];
+        let count = self.instance.take_param_events(&mut events);
+        for &(id, value) in &events[..count] {
+            self.in_changes.push_input(id, value);
+        }
+        self.out_changes.reset();
 
         let mut in_bus = AudioBusBuffers {
             numChannels: channels as i32,
@@ -75,14 +116,15 @@ impl Node<f32> for Vst3Node {
             numOutputs: 1,
             inputs: &mut in_bus,
             outputs: &mut out_bus,
-            inputParameterChanges: null_mut(),
-            outputParameterChanges: null_mut(),
+            inputParameterChanges: self.in_changes_ptr,
+            outputParameterChanges: self.out_changes_ptr,
             inputEvents: null_mut(),
             outputEvents: null_mut(),
             processContext: null_mut(),
         };
 
         self.instance.process(&mut data);
+        self.instance.collect_output(&self.out_changes);
     }
 
     fn latency(&self) -> usize {

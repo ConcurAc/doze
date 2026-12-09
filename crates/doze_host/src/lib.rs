@@ -6,20 +6,26 @@
 
 mod api;
 pub mod discovery;
+mod callbacks;
 mod descriptor;
 mod error;
 mod params;
+mod queue;
 mod state;
 mod window;
 
 /// The plugin-format seam implemented by each backend crate.
 pub use api::HostApi;
+/// Sink for plugin → host requests (restart/process/callback).
+pub use callbacks::{HostCallbacks, LogLevel};
 /// Metadata for a plugin found during discovery.
 pub use descriptor::PluginDescriptor;
 /// Error returned when a plugin library fails to load or wrap.
 pub use error::HostError;
 /// Format-agnostic parameter access.
 pub use params::{HostParams, ParamFlags, ParamId, ParamInfo};
+/// Lock-free parameter-event queue shared by the backends.
+pub use queue::{ParamEvent, ParamEventQueue};
 /// Format-agnostic plugin state save/load.
 pub use state::HostState;
 /// Host-side window handle and the GUI the host drives.
@@ -28,11 +34,13 @@ pub use window::{GuiHost, GuiResizeHints, HostGui, WindowApi, WindowHandle};
 /// Everything a format-agnostic host needs.
 pub mod prelude {
     /// Host-side GUI request sink, window primitives, and error type from this crate.
-    pub use crate::{GuiHost, HostApi, HostError, HostGui, WindowApi, WindowHandle};
+    pub use crate::{GuiHost, HostApi, HostCallbacks, HostError, HostGui, LogLevel, WindowApi, WindowHandle};
     /// Plugin metadata and directory scanning.
     pub use crate::{PluginDescriptor, discovery};
     /// Parameter access from this crate.
     pub use crate::{HostParams, ParamFlags, ParamId, ParamInfo};
+    /// Lock-free parameter-event queue shared by the backends.
+    pub use crate::{ParamEvent, ParamEventQueue};
     /// State save/load from this crate.
     pub use crate::HostState;
     /// Resizing hints reported by plugin windows.

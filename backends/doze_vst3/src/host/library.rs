@@ -8,10 +8,11 @@
 #![allow(unsafe_code)]
 
 use std::{
+    collections::HashMap,
     ffi::c_void,
-    path::Path,
+    path::{Path, PathBuf},
     ptr::null_mut,
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use vst3::Steinberg::{
@@ -19,7 +20,7 @@ use vst3::Steinberg::{
 };
 use vst3::ComPtr;
 
-use doze_host::{HostError, PluginDescriptor};
+use doze_host::{GuiHost, HostCallbacks, HostError, PluginDescriptor};
 
 use super::instance::Vst3Instance;
 
@@ -30,9 +31,12 @@ type GetFactoryFn = unsafe extern "system" fn() -> *mut IPluginFactory;
 /// A loaded VST3 module.
 pub struct Vst3Library {
     factory: ComPtr<IPluginFactory>,
-    component_cid: TUID,
-    controller_cid: TUID,
+    // (component class id, controller class id) pairs, in discovery order.
+    classes: Vec<(TUID, TUID)>,
     module_exit: ModuleExitFn,
+    // Host sinks installed once, before instances are created.
+    gui_host: OnceLock<Arc<dyn GuiHost>>,
+    callbacks: OnceLock<Arc<dyn HostCallbacks>>,
     // Kept last: dropped (unloaded) after everything that depends on it.
     _library: libloading::Library,
 }
@@ -79,15 +83,30 @@ fn hex_cid(cid: &TUID) -> String {
 }
 
 impl Vst3Library {
-    /// Open `path`, call `ModuleEntry`, and discover the first component and
-    /// controller class ids.
+    /// Open `path`, call `ModuleEntry`, and discover every component/controller
+    /// class pair.
     ///
     /// `path` may be a `.vst3` file or a bundle directory; bundles are resolved
-    /// to their inner library first.
+    /// to their inner binary first. Loads of the same module share one
+    /// `Vst3Library` while any instance of it lives, so `ModuleEntry` runs once
+    /// per module instead of once per load.
     pub fn load(path: &Path) -> Result<Arc<Self>, HostError> {
+        static CACHE: OnceLock<Mutex<HashMap<PathBuf, Weak<Vst3Library>>>> = OnceLock::new();
         let binary = doze_host::discovery::resolve_binary(path)
             .ok_or_else(|| HostError::Load(format!("no library in {}", path.display())))?;
-        let path = binary.as_path();
+        let canon = std::fs::canonicalize(&binary).unwrap_or_else(|_| binary.clone());
+
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut cache = cache.lock().unwrap();
+        if let Some(library) = cache.get(&canon).and_then(Weak::upgrade) {
+            return Ok(library);
+        }
+        let library = Self::load_uncached(&canon)?;
+        cache.insert(canon, Arc::downgrade(&library));
+        Ok(library)
+    }
+
+    fn load_uncached(path: &Path) -> Result<Arc<Self>, HostError> {
         // SAFETY: pointer validity follows the VST3 contract at this call site.
         let library = unsafe { libloading::Library::new(path) }
             .map_err(|e| HostError::Load(e.to_string()))?;
@@ -106,8 +125,8 @@ impl Vst3Library {
         let factory = unsafe { ComPtr::<IPluginFactory>::from_raw(get_factory()) }
             .ok_or(HostError::Unsupported)?;
 
-        let mut component_cid = None;
-        let mut controller_cid = None;
+        let mut components = Vec::new();
+        let mut controllers = Vec::new();
         // SAFETY: pointer validity follows the VST3 contract at this call site.
         let count = unsafe { factory.countClasses() };
         for index in 0..count.max(0) {
@@ -122,41 +141,93 @@ impl Vst3Library {
                 continue;
             }
             match fixed_string(&info.category).as_str() {
-                "Audio Module Class" => {
-                    component_cid.get_or_insert(info.cid);
-                }
-                "Component Controller Class" => {
-                    controller_cid.get_or_insert(info.cid);
-                }
+                "Audio Module Class" => components.push(info.cid),
+                "Component Controller Class" => controllers.push(info.cid),
                 _ => {}
             }
         }
 
+        // ponytail: component/controller pairing is positional. VST3 gives no
+        // standard link field; single-class modules (the norm) are unaffected.
+        // Match by name when a module needs unambiguous multi-class pairing.
+        let classes = components
+            .into_iter()
+            .zip(controllers)
+            .collect::<Vec<(TUID, TUID)>>();
+        if classes.is_empty() {
+            return Err(HostError::Unsupported);
+        }
+
         Ok(Arc::new(Self {
             factory,
-            component_cid: component_cid.ok_or(HostError::Unsupported)?,
-            controller_cid: controller_cid.ok_or(HostError::Unsupported)?,
+            classes,
             module_exit,
+            gui_host: OnceLock::new(),
+            callbacks: OnceLock::new(),
             _library: library,
         }))
     }
 
-    /// Create, initialize and activate one plugin instance.
+    /// Install the GUI-request sink for every future instance. Later calls ignored.
+    pub fn set_gui_host(&self, host: Arc<dyn GuiHost>) {
+        let _ = self.gui_host.set(host);
+    }
+
+    /// Install the restart sink for every future instance. Later calls ignored.
+    pub fn set_callbacks(&self, callbacks: Arc<dyn HostCallbacks>) {
+        let _ = self.callbacks.set(callbacks);
+    }
+
+    pub(crate) fn gui_host(&self) -> Option<Arc<dyn GuiHost>> {
+        self.gui_host.get().cloned()
+    }
+
+    pub(crate) fn callbacks(&self) -> Option<Arc<dyn HostCallbacks>> {
+        self.callbacks.get().cloned()
+    }
+
+    /// Create, initialize and activate the first class.
     pub fn instantiate(
         self: &Arc<Self>,
         sample_rate: f64,
         channels: usize,
         frames: usize,
     ) -> Result<Vst3Instance, HostError> {
-        Vst3Instance::create(self.clone(), sample_rate, channels, frames)
+        self.instantiate_class(sample_rate, channels, frames, 0)
     }
 
+    /// Create, initialize and activate the class at `class`.
+    pub fn instantiate_class(
+        self: &Arc<Self>,
+        sample_rate: f64,
+        channels: usize,
+        frames: usize,
+        class: usize,
+    ) -> Result<Vst3Instance, HostError> {
+        let (component_cid, controller_cid) = self.class_pair(class).ok_or(HostError::NoPlugin)?;
+        Vst3Instance::create(
+            self.clone(),
+            sample_rate,
+            channels,
+            frames,
+            component_cid,
+            controller_cid,
+        )
+    }
+
+    /// The class ids of the component/controller pair at `class`.
+    pub(crate) fn class_pair(&self, class: usize) -> Option<(TUID, TUID)> {
+        self.classes.get(class).copied()
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn component_cid(&self) -> FIDString {
-        self.component_cid.as_ptr()
+        self.classes[0].0.as_ptr()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn controller_cid(&self) -> FIDString {
-        self.controller_cid.as_ptr()
+        self.classes[0].1.as_ptr()
     }
 
     pub(crate) fn factory(&self) -> &ComPtr<IPluginFactory> {

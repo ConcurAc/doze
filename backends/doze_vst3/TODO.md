@@ -30,7 +30,7 @@ fewer optional interfaces than CLAP; absent ones are marked as such.
 
 - [x] `audio-ports` — set and validate the bus arrangement
 - [x] `gui` — create, embed and resize the plugin window
-- [ ] `params` — `IComponentHandler` only syncs editor edits; `inputParameterChanges` is not fed
+- [x] `params` — feed `inputParameterChanges`, sync `IComponentHandler` edits
 - [ ] `state` — no save/restore
 - [ ] `note-ports` — no note events
 - [ ] `latency` — `Vst3Node::latency` reports 0
