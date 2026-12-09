@@ -21,6 +21,7 @@ members = [
     "backends/doze_vst3",
 
 
+    "examples/gain",
 ]
 
 [workspace.package]
