@@ -26,7 +26,7 @@ use clap_sys::{
 };
 
 use doze_host::{
-    GuiHost, HostCallbacks, HostError, LogLevel, PluginDescriptor,
+    GuiHost, HostCallbacks, HostError, HostOptions, LogLevel, PluginDescriptor,
     extensions::thread_check::{ThreadCheck, ThreadFlags},
 };
 
@@ -41,6 +41,7 @@ pub struct ClapLibrary {
     // Host sinks installed once, before instances are created.
     gui_host: OnceLock<Arc<dyn GuiHost>>,
     callbacks: OnceLock<Arc<dyn HostCallbacks>>,
+    options: OnceLock<HostOptions>,
 }
 
 // SAFETY: the library is initialised once and never mutated afterwards; the raw
@@ -120,6 +121,7 @@ impl ClapLibrary {
             factory: factory as *const clap_plugin_factory,
             gui_host: OnceLock::new(),
             callbacks: OnceLock::new(),
+            options: OnceLock::new(),
         }))
     }
 
@@ -131,6 +133,17 @@ impl ClapLibrary {
     /// Install the restart/process/callback sink for every future instance.
     pub fn set_callbacks(&self, callbacks: Arc<dyn HostCallbacks>) {
         let _ = self.callbacks.set(callbacks);
+    }
+
+    /// Override the parameter-event limits for every future instance.
+    /// Later calls ignored.
+    pub fn set_options(&self, options: HostOptions) {
+        let _ = self.options.set(options);
+    }
+
+    /// The active limits: [`HostOptions::default`] unless [`set_options`](Self::set_options) ran.
+    pub(crate) fn options(&self) -> HostOptions {
+        self.options.get().copied().unwrap_or_default()
     }
 
     pub(crate) fn gui_host(&self) -> Option<Arc<dyn GuiHost>> {

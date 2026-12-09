@@ -16,9 +16,6 @@ use vst3::ComWrapper;
 use super::instance::Vst3Instance;
 use super::param_changes::HostParamChanges;
 
-/// Maximum parameter changes sent to (or read from) the plugin per block.
-const MAX_PARAM_EVENTS: usize = 64;
-
 /// A loaded, activated VST3 plugin instance.
 pub struct Vst3Node {
     instance: Vst3Instance,
@@ -26,6 +23,8 @@ pub struct Vst3Node {
     output_ptrs: Vec<*mut f32>,
     in_changes: ComWrapper<HostParamChanges>,
     out_changes: ComWrapper<HostParamChanges>,
+    // Reused drain buffer so the audio thread never allocates per block.
+    event_buf: Vec<(u32, f64)>,
     // Raw interface pointers cached at construction so the audio thread never
     // re-queries (or panics) per block. Valid while the wrappers are held.
     in_changes_ptr: *mut IParameterChanges,
@@ -55,12 +54,14 @@ impl Vst3Node {
         };
         let in_changes_ptr = ptr_of(&in_changes);
         let out_changes_ptr = ptr_of(&out_changes);
+        let event_buf = vec![(0u32, 0.0f64); instance.options().param_batch_size.max(1)];
         Self {
             instance,
             input_ptrs: vec![null_mut(); channels],
             output_ptrs: vec![null_mut(); channels],
             in_changes,
             out_changes,
+            event_buf,
             in_changes_ptr,
             out_changes_ptr,
         }
@@ -86,9 +87,8 @@ impl Node<f32> for Vst3Node {
         // Stage queued host parameter changes for the component; the plugin's
         // own changes are queued after processing for the control thread.
         self.in_changes.reset();
-        let mut events = [(0u32, 0.0f64); MAX_PARAM_EVENTS];
-        let count = self.instance.take_param_events(&mut events);
-        for &(id, value) in &events[..count] {
+        let count = self.instance.take_param_events(&mut self.event_buf);
+        for &(id, value) in &self.event_buf[..count] {
             self.in_changes.push_input(id, value);
         }
         self.out_changes.reset();

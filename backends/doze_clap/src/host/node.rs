@@ -42,6 +42,7 @@ impl ClapNode {
     /// Wrap an activated instance.
     pub fn new(instance: ClapInstance) -> Self {
         let channels = instance.channels();
+        let event_buf = raw::InputEventBuf::new(instance.options().param_batch_size);
         let mut input_ptrs = vec![null_mut(); channels];
         let mut output_ptrs = vec![null_mut(); channels];
         let in_buffer = clap_audio_buffer {
@@ -73,9 +74,7 @@ impl ClapNode {
                 ctx: null_mut(),
                 try_push: Some(raw::events_try_push),
             },
-            event_buf: raw::InputEventBuf {
-                events: Vec::with_capacity(64),
-            },
+            event_buf,
         }
     }
 }

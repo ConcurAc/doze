@@ -30,7 +30,7 @@ use vst3::Steinberg::{
 };
 use vst3::{Class, ComPtr, ComWrapper};
 
-use doze_host::{GuiHost, HostError, ParamEventQueue, WindowApi, WindowHandle};
+use doze_host::{GuiHost, HostError, HostOptions, ParamEventQueue, WindowApi, WindowHandle};
 
 use super::frame::Vst3PlugFrame;
 use super::handler::HostComponentHandler;
@@ -54,6 +54,7 @@ pub(crate) struct RawVst3Plugin {
     // Param changes the plugin emitted during process, drained by the control
     // thread (the controller is not touched from the audio thread).
     feedback: ParamEventQueue,
+    options: HostOptions,
     // Kept alive for the plugin's lifetime; dropped last so the module stays
     // mapped until every COM object above has been released.
     #[allow(dead_code)]
@@ -218,6 +219,7 @@ impl RawVst3Plugin {
             return Err(error);
         }
 
+        let options = library.options();
         Ok(Arc::new(Self {
             component,
             audio,
@@ -228,8 +230,9 @@ impl RawVst3Plugin {
                 .map(OnceLock::from)
                 .unwrap_or_default(),
             channels,
-            events: ParamEventQueue::new(64),
-            feedback: ParamEventQueue::new(64),
+            events: ParamEventQueue::new(options.param_queue_capacity),
+            feedback: ParamEventQueue::new(options.param_queue_capacity),
+            options,
             library,
         }))
     }
@@ -250,6 +253,11 @@ impl RawVst3Plugin {
             id,
             value: normalized,
         })
+    }
+
+    /// The limits this instance was created with.
+    pub(crate) fn options(&self) -> HostOptions {
+        self.options
     }
 
     /// Drain queued parameter changes into `out`, returning how many were

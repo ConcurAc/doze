@@ -11,6 +11,7 @@ mod descriptor;
 mod error;
 /// Host-provided extensions (services the host exposes to a plugin).
 pub mod extensions;
+mod options;
 mod params;
 mod queue;
 mod state;
@@ -26,6 +27,8 @@ pub use extensions::LogLevel;
 pub use descriptor::PluginDescriptor;
 /// Error returned when a plugin library fails to load or wrap.
 pub use error::HostError;
+/// Tunable per-library instance limits (parameter queue capacity, batch size).
+pub use options::HostOptions;
 /// Format-agnostic parameter access.
 pub use params::{HostParams, ParamFlags, ParamId, ParamInfo};
 /// Lock-free parameter-event queue shared by the backends.
@@ -38,7 +41,7 @@ pub use window::{GuiHost, GuiResizeHints, HostGui, WindowApi, WindowHandle};
 /// Everything a format-agnostic host needs.
 pub mod prelude {
     /// Host-side GUI request sink, window primitives, and error type from this crate.
-    pub use crate::{GuiHost, HostApi, HostCallbacks, HostError, HostGui, LogLevel, WindowApi, WindowHandle};
+    pub use crate::{GuiHost, HostApi, HostCallbacks, HostError, HostGui, HostOptions, LogLevel, WindowApi, WindowHandle};
     /// Plugin metadata and directory scanning.
     pub use crate::{PluginDescriptor, discovery};
     /// Parameter access from this crate.

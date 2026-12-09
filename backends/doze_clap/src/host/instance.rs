@@ -69,6 +69,11 @@ impl ClapInstance {
         self.channels
     }
 
+    /// The parameter-event limits this instance was created with.
+    pub(crate) fn options(&self) -> doze_host::HostOptions {
+        self.inner.options()
+    }
+
     /// The plugin's GUI, if it exposes `clap.gui`.
     pub fn gui(&self) -> Option<super::gui::ClapGui> {
         super::gui::ClapGui::new(self.inner.clone())

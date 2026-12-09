@@ -50,6 +50,11 @@ impl Vst3Instance {
         self.inner.channels()
     }
 
+    /// The parameter-event limits this instance was created with.
+    pub(crate) fn options(&self) -> doze_host::HostOptions {
+        self.inner.options()
+    }
+
     /// Number of parameters the controller exposes.
     pub(crate) fn param_count(&self) -> usize {
         self.inner.param_count()

@@ -33,7 +33,7 @@ use clap_sys::{
     string_sizes::{CLAP_NAME_SIZE, CLAP_PATH_SIZE},
 };
 
-use doze_host::{GuiResizeHints, HostError, ParamEvent, ParamEventQueue, WindowApi, WindowHandle};
+use doze_host::{GuiResizeHints, HostError, HostOptions, ParamEvent, ParamEventQueue, WindowApi, WindowHandle};
 
 use super::library::{ClapLibrary, HostData, host_config};
 
@@ -51,6 +51,7 @@ pub(crate) struct RawClapPlugin {
     active: Cell<bool>,
     // Param sets queued by the control thread, drained by the audio thread.
     events: ParamEventQueue,
+    options: HostOptions,
 }
 
 // SAFETY: the plugin pointer is valid for the `RawClapPlugin`'s lifetime, which
@@ -108,13 +109,15 @@ impl RawClapPlugin {
             return Err(HostError::NoPlugin);
         }
 
+        let library_options = library.options();
         let inner = Arc::new(Self {
             library,
             plugin,
             host,
             host_data,
             active: Cell::new(false),
-            events: ParamEventQueue::new(64),
+            events: ParamEventQueue::new(library_options.param_queue_capacity),
+            options: library_options,
         });
 
         inner.validate_ports(channels)?;
@@ -211,6 +214,11 @@ impl RawClapPlugin {
     /// Queue a plain-value parameter change for the next process block.
     pub(crate) fn queue_param(&self, id: u32, plain: f64) -> bool {
         self.events.push(ParamEvent { id, value: plain })
+    }
+
+    /// The limits this instance was created with.
+    pub(crate) fn options(&self) -> HostOptions {
+        self.options
     }
 
     /// Drain queued parameter changes into `out` as CLAP param-value events.
@@ -671,21 +679,29 @@ unsafe extern "C" fn stream_read(
 /// `ctx` points here for the duration of one process call.
 pub(crate) struct InputEventBuf {
     pub(crate) events: Vec<clap_event_param_value>,
+    capacity: usize,
 }
 
 impl InputEventBuf {
-    /// Reset the table to hold room for up to [`CAPACITY`] zeroed events.
+    /// A table with room for `capacity` parameter events per block.
+    pub(crate) fn new(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        Self {
+            events: Vec::with_capacity(capacity),
+            capacity,
+        }
+    }
+
+    /// Reset the table to hold room for up to its configured capacity of
+    /// zeroed events.
     pub(crate) fn clear(&mut self) {
         self.events.clear();
         // SAFETY: `clap_event_param_value` is plain data; a zeroed value is a
         // valid (size-0) event that `take_param_events` fully overwrites.
         self.events
-            .resize_with(CAPACITY, || unsafe { std::mem::zeroed() });
+            .resize_with(self.capacity, || unsafe { std::mem::zeroed() });
     }
 }
-
-/// Maximum parameter changes delivered in one process block.
-pub(crate) const CAPACITY: usize = 64;
 
 /// `clap_input_events.size` callback.
 ///

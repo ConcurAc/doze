@@ -20,7 +20,7 @@ use vst3::Steinberg::{
 };
 use vst3::ComPtr;
 
-use doze_host::{GuiHost, HostCallbacks, HostError, PluginDescriptor};
+use doze_host::{GuiHost, HostCallbacks, HostError, HostOptions, PluginDescriptor};
 
 use super::instance::Vst3Instance;
 
@@ -37,6 +37,7 @@ pub struct Vst3Library {
     // Host sinks installed once, before instances are created.
     gui_host: OnceLock<Arc<dyn GuiHost>>,
     callbacks: OnceLock<Arc<dyn HostCallbacks>>,
+    options: OnceLock<HostOptions>,
     // Kept last: dropped (unloaded) after everything that depends on it.
     _library: libloading::Library,
 }
@@ -164,6 +165,7 @@ impl Vst3Library {
             module_exit,
             gui_host: OnceLock::new(),
             callbacks: OnceLock::new(),
+            options: OnceLock::new(),
             _library: library,
         }))
     }
@@ -184,6 +186,17 @@ impl Vst3Library {
 
     pub(crate) fn callbacks(&self) -> Option<Arc<dyn HostCallbacks>> {
         self.callbacks.get().cloned()
+    }
+
+    /// Override the parameter-event limits for every future instance.
+    /// Later calls ignored.
+    pub fn set_options(&self, options: HostOptions) {
+        let _ = self.options.set(options);
+    }
+
+    /// The active limits: [`HostOptions::default`] unless [`set_options`](Self::set_options) ran.
+    pub(crate) fn options(&self) -> HostOptions {
+        self.options.get().copied().unwrap_or_default()
     }
 
     /// Create, initialize and activate the first class.
