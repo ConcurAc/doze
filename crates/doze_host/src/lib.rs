@@ -39,21 +39,19 @@ pub use state::HostState;
 pub use window::{GuiHost, GuiResizeHints, HostGui, WindowApi, WindowHandle};
 
 /// Everything a format-agnostic host needs.
+///
+/// Names shared with the plugin and graph preludes stay at the crate root:
+/// `WindowApi`, `WindowHandle`, `GuiResizeHints`, `PluginDescriptor`,
+/// `ParamFlags`, `Block`, `BlockMut`, `Node`, and `Path`.
 pub mod prelude {
-    /// Host-side GUI request sink, window primitives, and error type from this crate.
-    pub use crate::{GuiHost, HostApi, HostCallbacks, HostError, HostGui, HostOptions, LogLevel, WindowApi, WindowHandle};
+    /// Host-side GUI request sink and error type from this crate.
+    pub use crate::{GuiHost, HostApi, HostCallbacks, HostError, HostGui, HostOptions, LogLevel};
     /// Plugin metadata and directory scanning.
-    pub use crate::{PluginDescriptor, discovery};
+    pub use crate::discovery;
     /// Parameter access from this crate.
-    pub use crate::{HostParams, ParamFlags, ParamId, ParamInfo};
+    pub use crate::{HostParams, ParamId, ParamInfo};
     /// Lock-free parameter-event queue shared by the backends.
     pub use crate::{ParamEvent, ParamEventQueue};
     /// State save/load from this crate.
     pub use crate::HostState;
-    /// Resizing hints reported by plugin windows.
-    pub use crate::window::GuiResizeHints;
-    /// Graph node trait and audio buffer types used to drive an instance.
-    pub use doze_graph::{Block, BlockMut, Node};
-    /// Filesystem path type used by [`HostApi::load`](crate::HostApi::load).
-    pub use std::path::Path;
 }

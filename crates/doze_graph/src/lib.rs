@@ -32,6 +32,16 @@ pub use graph::{CompileError, InnerGraph, heap, stack};
 /// The processing-node trait every graph node implements.
 pub use node::Node;
 
+/// Common graph types for glob imports.
+///
+/// `Event` is omitted: `doze_plugin::prelude` exports a different `Event`.
+/// Use [`crate::Event`] when working with graph events without the plugin.
+pub mod prelude {
+    pub use crate::{
+        Block, BlockMut, CompileError, Config, Edge, EventReceiver, EventSender, InnerGraph, Node,
+    };
+}
+
 /// Graph configuration passed to `InnerGraph::compile`.
 #[derive(Copy, Clone, Debug)]
 pub struct Config {

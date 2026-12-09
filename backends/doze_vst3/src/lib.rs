@@ -1,35 +1,45 @@
 //! VST3 backend: export plugins and (with `host`) load and drive VST3 plugins.
 
+#[cfg(feature = "plugin")]
 use doze_plugin::PluginApi;
 
+#[cfg(feature = "plugin")]
 use crate::extensions::Vst3Bridge;
 
 /// Re-export of the format-neutral plugin API.
+#[cfg(feature = "plugin")]
 pub use doze_plugin;
 /// Re-export of the raw `vst3` bindings.
 pub use vst3;
 
 /// VST3 process-event translation.
+#[cfg(feature = "plugin")]
 pub mod events;
 /// Extension mapping from the shared plugin API to VST3 payloads.
+#[cfg(feature = "plugin")]
 pub mod extensions;
 /// VST3 plugin factory (class discovery and instantiation).
+#[cfg(feature = "plugin")]
 pub mod factory;
 /// Host-side loading and rendering of VST3 plugins.
 #[cfg(feature = "host")]
 pub mod host;
 /// VST3 component/controller implementation.
+#[cfg(feature = "plugin")]
 pub mod plugin;
 /// VST3 process-data translation.
+#[cfg(feature = "plugin")]
 pub mod process;
 
 /// Stable VST3 parameter identifier.
+#[cfg(feature = "plugin")]
 pub use plugin::Vst3ParamId;
 
 /// Marker type naming the VST3 plugin standard.
 #[derive(Clone)]
 pub struct Vst3;
 
+#[cfg(feature = "plugin")]
 impl PluginApi for Vst3 {
     type Extension = Vst3Bridge;
 }
@@ -38,6 +48,7 @@ impl PluginApi for Vst3 {
 ///
 /// Generates the platform module hooks and `GetPluginFactory` expected by a
 /// VST3 host.
+#[cfg(feature = "plugin")]
 #[macro_export]
 macro_rules! export {
     ($entry:ty) => {

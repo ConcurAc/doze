@@ -2,34 +2,43 @@
 //! C ABI, and (feature `host`) hosts CLAP plugins from a doze graph.
 
 use doze_common::identifier::IdentifierHash;
+#[cfg(feature = "plugin")]
 use doze_plugin::PluginApi;
 
+#[cfg(feature = "plugin")]
 use crate::extensions::ClapBridge;
 
 /// Re-export of the raw `clap-sys` bindings.
 pub use clap_sys;
 
 /// Re-export of `doze_plugin` for entry-point macros.
+#[cfg(feature = "plugin")]
 pub use doze_plugin;
 
 /// CLAP event encoding/decoding.
+#[cfg(feature = "plugin")]
 pub mod events;
 /// Plugin-side CLAP adapters for each doze extension.
+#[cfg(feature = "plugin")]
 pub mod extensions;
 /// CLAP plugin factory assembly.
+#[cfg(feature = "plugin")]
 pub mod factory;
 /// Host-side CLAP loading/instancing (feature `host`).
 #[cfg(feature = "host")]
 pub mod host;
 /// CLAP plugin wrapper and descriptor mapping.
+#[cfg(feature = "plugin")]
 pub mod plugin;
 /// CLAP `process` bridge.
+#[cfg(feature = "plugin")]
 pub mod process;
 
 /// Marker type naming the CLAP plugin standard.
 #[derive(Clone)]
 pub struct Clap;
 
+#[cfg(feature = "plugin")]
 impl PluginApi for Clap {
     type Extension = ClapBridge;
 }
@@ -41,6 +50,7 @@ pub type ClapId = IdentifierHash<u32>;
 ///
 /// Generates the `clap_entry` symbol and the plugin factory callback CLAP
 /// hosts expect.
+#[cfg(feature = "plugin")]
 #[macro_export]
 macro_rules! export {
     ($entry:ty) => {

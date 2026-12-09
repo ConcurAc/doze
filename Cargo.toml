@@ -13,12 +13,14 @@ readme = "README.md"
 members = [
     "crates/doze_common",
     "crates/doze_graph",
+
     "crates/doze_plugin",
+    "crates/doze_host",
 
     "backends/doze_clap",
     "backends/doze_vst3",
 
-    "crates/doze_host",
+
 ]
 
 [workspace.package]
@@ -29,21 +31,28 @@ version = "0.2.0"
 
 [workspace.dependencies]
 doze_common = { path = "crates/doze_common", version = "0.2" }
-doze_plugin = { path = "crates/doze_plugin", version = "0.2" }
 doze_graph = { path = "crates/doze_graph", version = "0.2" }
+
+doze_plugin = { path = "crates/doze_plugin", version = "0.2" }
 doze_host = { path = "crates/doze_host", version = "0.2" }
+
 doze_clap = { path = "backends/doze_clap", version = "0.2" }
 doze_vst3 = { path = "backends/doze_vst3", version = "0.2" }
 
 [features]
+default = ["plugin"]
+graph = ["dep:doze_graph"]
+plugin = ["dep:doze_plugin", "doze_clap?/plugin", "doze_vst3?/plugin"]
+host = ["graph", "dep:doze_host", "doze_clap?/host", "doze_vst3?/host"]
 clap = ["dep:doze_clap"]
 vst3 = ["dep:doze_vst3"]
-host = ["dep:doze_host", "dep:doze_graph", "doze_clap?/host", "doze_vst3?/host"]
 
 [dependencies]
-doze_plugin.workspace = true
 doze_common.workspace = true
-doze_clap = { workspace = true, optional = true }
-doze_vst3 = { workspace = true, optional = true }
-doze_host = { workspace = true, optional = true }
 doze_graph = { workspace = true, optional = true }
+
+doze_plugin = { workspace = true, optional = true }
+doze_host = { workspace = true, optional = true }
+
+doze_clap = { workspace = true, optional = true, default-features = false }
+doze_vst3 = { workspace = true, optional = true, default-features = false }
