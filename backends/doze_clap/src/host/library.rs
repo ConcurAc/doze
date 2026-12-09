@@ -10,7 +10,6 @@ use std::{
     path::{Path, PathBuf},
     ptr::null,
     sync::{Arc, Mutex, OnceLock, Weak},
-    thread::{self, ThreadId},
 };
 
 use clap_sys::{
@@ -26,7 +25,10 @@ use clap_sys::{
     version::CLAP_VERSION,
 };
 
-use doze_host::{GuiHost, HostCallbacks, HostError, LogLevel, PluginDescriptor};
+use doze_host::{
+    GuiHost, HostCallbacks, HostError, LogLevel, PluginDescriptor,
+    extensions::thread_check::{ThreadCheck, ThreadFlags},
+};
 
 use super::instance::ClapInstance;
 
@@ -238,10 +240,7 @@ pub(crate) fn host_config(data: *mut c_void) -> clap_host {
 
 /// Per-instance host state reachable from the CLAP host callbacks.
 pub(crate) struct HostData {
-    main_thread: ThreadId,
-    // Set once by the first process call; `OnceLock` keeps plugin-side reads
-    // race-free without a lock.
-    audio_thread: OnceLock<ThreadId>,
+    threads: ThreadFlags,
     gui_host: OnceLock<Arc<dyn GuiHost>>,
     callbacks: OnceLock<Arc<dyn HostCallbacks>>,
 }
@@ -249,8 +248,7 @@ pub(crate) struct HostData {
 impl HostData {
     pub(crate) fn new() -> Self {
         Self {
-            main_thread: thread::current().id(),
-            audio_thread: OnceLock::new(),
+            threads: ThreadFlags::new(),
             gui_host: OnceLock::new(),
             callbacks: OnceLock::new(),
         }
@@ -258,7 +256,7 @@ impl HostData {
 
     /// Record the first thread that renders this instance as the audio thread.
     pub(crate) fn mark_audio_thread(&self) {
-        let _ = self.audio_thread.set(thread::current().id());
+        self.threads.mark_audio_thread();
     }
 
     /// Install the sink that receives this instance's GUI requests.
@@ -371,7 +369,7 @@ unsafe extern "C" fn host_log(
 /// `host` must be a valid `clap_host` with `HostData` in `host_data`.
 unsafe extern "C" fn is_main_thread(host: *const clap_host) -> bool {
     // SAFETY: `host` is valid per the caller contract.
-    unsafe { host_data(host) }.is_some_and(|d| d.main_thread == thread::current().id())
+    unsafe { host_data(host) }.is_some_and(|d| d.threads.is_main_thread())
 }
 
 /// `clap_host_thread_check.is_audio_thread` callback.
@@ -380,8 +378,7 @@ unsafe extern "C" fn is_main_thread(host: *const clap_host) -> bool {
 /// `host` must be a valid `clap_host` with `HostData` in `host_data`.
 unsafe extern "C" fn is_audio_thread(host: *const clap_host) -> bool {
     // SAFETY: `host` is valid per the caller contract.
-    unsafe { host_data(host) }
-        .is_some_and(|d| d.audio_thread.get() == Some(&thread::current().id()))
+    unsafe { host_data(host) }.is_some_and(|d| d.threads.is_audio_thread())
 }
 
 /// Host-side `clap.gui` vtable the plugin calls back into.

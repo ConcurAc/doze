@@ -9,6 +9,8 @@ pub mod discovery;
 mod callbacks;
 mod descriptor;
 mod error;
+/// Host-provided extensions (services the host exposes to a plugin).
+pub mod extensions;
 mod params;
 mod queue;
 mod state;
@@ -16,8 +18,10 @@ mod window;
 
 /// The plugin-format seam implemented by each backend crate.
 pub use api::HostApi;
-/// Sink for plugin → host requests (restart/process/callback).
-pub use callbacks::{HostCallbacks, LogLevel};
+/// Sink for plugin → host requests (restart/process/callback) and logs.
+pub use callbacks::HostCallbacks;
+/// Host-provided `log` extension level.
+pub use extensions::LogLevel;
 /// Metadata for a plugin found during discovery.
 pub use descriptor::PluginDescriptor;
 /// Error returned when a plugin library fails to load or wrap.
