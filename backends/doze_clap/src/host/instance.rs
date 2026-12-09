@@ -69,6 +69,21 @@ impl ClapInstance {
         self.channels
     }
 
+    /// Channels on the plugin's input port (0 for instruments).
+    pub(crate) fn input_channels(&self) -> usize {
+        self.inner.input_channels()
+    }
+
+    /// Channel count of every output port (the main bus is index 0).
+    pub(crate) fn output_ports(&self) -> Vec<usize> {
+        self.inner.output_ports()
+    }
+
+    /// Maximum block size the plugin was activated with.
+    pub(crate) fn frames(&self) -> usize {
+        self.inner.frames()
+    }
+
     /// The parameter-event limits this instance was created with.
     pub(crate) fn options(&self) -> doze_host::HostOptions {
         self.inner.options()

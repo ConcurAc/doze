@@ -9,7 +9,10 @@ use std::{
     ffi::{CStr, CString, c_char, c_void},
     path::{Path, PathBuf},
     ptr::null,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicU32, AtomicPtr, Ordering},
+    },
 };
 
 use clap_sys::{
@@ -18,10 +21,13 @@ use clap_sys::{
         gui::{CLAP_EXT_GUI, clap_host_gui},
         log::{CLAP_EXT_LOG, clap_host_log},
         thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check},
+        timer_support::{
+            CLAP_EXT_TIMER_SUPPORT, clap_host_timer_support, clap_plugin_timer_support,
+        },
     },
     factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory},
     host::clap_host,
-    plugin::clap_plugin_descriptor,
+    plugin::{clap_plugin, clap_plugin_descriptor},
     version::CLAP_VERSION,
 };
 
@@ -256,6 +262,7 @@ pub(crate) struct HostData {
     threads: ThreadFlags,
     gui_host: OnceLock<Arc<dyn GuiHost>>,
     callbacks: OnceLock<Arc<dyn HostCallbacks>>,
+    timers: Arc<TimerHub>,
 }
 
 impl HostData {
@@ -264,7 +271,19 @@ impl HostData {
             threads: ThreadFlags::new(),
             gui_host: OnceLock::new(),
             callbacks: OnceLock::new(),
+            timers: Arc::new(TimerHub::default()),
         }
+    }
+
+    /// Point the timer callbacks at the live plugin and let them start firing.
+    pub(crate) fn set_plugin(&self, plugin: *const clap_plugin) {
+        self.timers.plugin.store(plugin as *mut clap_plugin, Ordering::Release);
+    }
+
+    /// Stop and join every registered timer; call before destroying the plugin.
+    pub(crate) fn stop_timers(&self) {
+        self.timers.plugin.store(std::ptr::null_mut(), Ordering::Release);
+        self.timers.stop_all();
     }
 
     /// Record the first thread that renders this instance as the audio thread.
@@ -294,6 +313,97 @@ impl HostData {
     }
 }
 
+/// Registered `clap.timer-support` timers for one plugin instance.
+///
+/// Callbacks are queued by period and fired from [`doze_host::pump_timers`] on
+/// the host's main thread: DPF-style timers touch UI state and must not run on
+/// a timer thread.
+#[derive(Default)]
+struct TimerHub {
+    plugin: AtomicPtr<clap_plugin>,
+    timers: Mutex<HashMap<u32, TimerSlot>>,
+    next_id: AtomicU32,
+    pump: OnceLock<doze_host::TimerPump>,
+}
+
+struct TimerSlot {
+    on_timer: unsafe extern "C" fn(*const clap_plugin, u32),
+    period: std::time::Duration,
+    due: std::time::Instant,
+}
+
+impl TimerHub {
+    fn register(self: &Arc<Self>, period_ms: u32) -> Option<u32> {
+        if period_ms == 0 {
+            return None;
+        }
+        let plugin = self.plugin.load(Ordering::Acquire);
+        if plugin.is_null() {
+            return None;
+        }
+        // SAFETY: the plugin pointer is live until `stop_timers`.
+        let get_extension = unsafe { (*plugin).get_extension? };
+        // SAFETY: valid plugin pointer and a static extension id.
+        let ext = unsafe { get_extension(plugin, CLAP_EXT_TIMER_SUPPORT.as_ptr()) };
+        if ext.is_null() {
+            return None;
+        }
+        // SAFETY: a non-null timer extension points at a valid vtable.
+        let on_timer = unsafe { (*(ext as *const clap_plugin_timer_support)).on_timer? };
+
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let period = std::time::Duration::from_millis(period_ms as u64);
+        self.timers.lock().unwrap().insert(
+            id,
+            TimerSlot {
+                on_timer,
+                period,
+                due: std::time::Instant::now() + period,
+            },
+        );
+        let weak = Arc::downgrade(self);
+        let _ = self.pump.set(doze_host::TimerPump::new(move || {
+            if let Some(hub) = weak.upgrade() {
+                hub.pump();
+            }
+        }));
+        Some(id)
+    }
+
+    fn unregister(&self, id: u32) -> bool {
+        self.timers.lock().unwrap().remove(&id).is_some()
+    }
+
+    fn stop_all(&self) {
+        self.timers.lock().unwrap().clear();
+    }
+
+    /// Fire every timer whose period elapsed.
+    fn pump(&self) {
+        let now = std::time::Instant::now();
+        let due: Vec<(u32, unsafe extern "C" fn(*const clap_plugin, u32))> = {
+            let mut timers = self.timers.lock().unwrap();
+            timers
+                .iter_mut()
+                .filter(|(_, slot)| slot.due <= now)
+                .map(|(id, slot)| {
+                    slot.due = now + slot.period;
+                    (*id, slot.on_timer)
+                })
+                .collect()
+        };
+        let plugin = self.plugin.load(Ordering::Acquire);
+        if plugin.is_null() {
+            return;
+        }
+        for (id, on_timer) in due {
+            // SAFETY: `plugin` is live until `stop_timers`, and `on_timer`
+            // came from the plugin's own extension.
+            unsafe { on_timer(plugin, id) };
+        }
+    }
+}
+
 /// Recover the [`HostData`] stored in a host's `host_data`.
 ///
 /// # Safety
@@ -312,6 +422,11 @@ static HOST_LOG: clap_host_log = clap_host_log {
 static HOST_THREAD_CHECK: clap_host_thread_check = clap_host_thread_check {
     is_main_thread: Some(is_main_thread),
     is_audio_thread: Some(is_audio_thread),
+};
+
+static HOST_TIMER_SUPPORT: clap_host_timer_support = clap_host_timer_support {
+    register_timer: Some(host_register_timer),
+    unregister_timer: Some(host_unregister_timer),
 };
 
 /// `clap_host.get_extension` callback; returns doze's host extension vtables.
@@ -337,7 +452,43 @@ unsafe extern "C" fn host_get_extension(
     if id == CLAP_EXT_GUI {
         return &HOST_GUI as *const _ as *const c_void;
     }
+    if id == CLAP_EXT_TIMER_SUPPORT {
+        return &HOST_TIMER_SUPPORT as *const _ as *const c_void;
+    }
     null()
+}
+
+/// `clap_host_timer_support.register_timer` callback.
+///
+/// # Safety
+/// `host` must carry a live `HostData`; `timer_id` must be null or writable.
+unsafe extern "C" fn host_register_timer(
+    host: *const clap_host,
+    period_ms: u32,
+    timer_id: *mut u32,
+) -> bool {
+    if timer_id.is_null() {
+        return false;
+    }
+    // SAFETY: `host` is valid per the callback contract.
+    let Some(data) = (unsafe { host_data(host) }) else {
+        return false;
+    };
+    let Some(id) = data.timers.register(period_ms) else {
+        return false;
+    };
+    // SAFETY: `timer_id` is non-null and writable.
+    unsafe { *timer_id = id };
+    true
+}
+
+/// `clap_host_timer_support.unregister_timer` callback.
+///
+/// # Safety
+/// `host` must carry a live `HostData`.
+unsafe extern "C" fn host_unregister_timer(host: *const clap_host, timer_id: u32) -> bool {
+    // SAFETY: `host` is valid per the callback contract.
+    unsafe { host_data(host) }.is_some_and(|data| data.timers.unregister(timer_id))
 }
 
 /// `clap_host_log.log` callback; forwards plugin log messages to the host's

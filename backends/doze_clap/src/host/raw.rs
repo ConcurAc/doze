@@ -52,6 +52,13 @@ pub(crate) struct RawClapPlugin {
     // Param sets queued by the control thread, drained by the audio thread.
     events: ParamEventQueue,
     options: HostOptions,
+    /// Audio port widths, filled by `validate_ports`; instruments have no
+    /// input port (`input_channels == 0`).
+    input_channels: Cell<usize>,
+    /// Channel count of each output port (main bus first).
+    output_ports: Cell<Vec<usize>>,
+    /// Block size the plugin was activated with.
+    frames: usize,
 }
 
 // SAFETY: the plugin pointer is valid for the `RawClapPlugin`'s lifetime, which
@@ -118,9 +125,10 @@ impl RawClapPlugin {
             active: Cell::new(false),
             events: ParamEventQueue::new(library_options.param_queue_capacity),
             options: library_options,
+            input_channels: Cell::new(0),
+            output_ports: Cell::new(Vec::new()),
+            frames,
         });
-
-        inner.validate_ports(channels)?;
 
         // SAFETY: `inner.plugin` is a valid, live plugin pointer.
         let plugin_ref = unsafe { &*inner.plugin };
@@ -128,6 +136,11 @@ impl RawClapPlugin {
         if !unsafe { plugin_ref.init.ok_or(HostError::Init)?(inner.plugin) } {
             return Err(HostError::Init);
         }
+
+        // Extensions may only be queried after `init`.
+        inner.validate_ports(channels)?;
+        inner.host_data.set_plugin(inner.plugin);
+
         let activate = plugin_ref.activate.ok_or(HostError::Activate)?;
         // SAFETY: `activate` is the plugin callback and `inner.plugin` is valid.
         if !unsafe { activate(inner.plugin, sample_rate, frames as u32, frames as u32) } {
@@ -158,7 +171,13 @@ impl RawClapPlugin {
         let get = ports.get.ok_or(HostError::Ports)?;
 
         // SAFETY: `count` is the plugin callback and `self.plugin` is valid.
-        if unsafe { count(self.plugin, true) } != 1 || unsafe { count(self.plugin, false) } != 1 {
+        let inputs = unsafe { count(self.plugin, true) };
+        // SAFETY: `count` is the plugin callback and `self.plugin` is valid.
+        let outputs = unsafe { count(self.plugin, false) };
+        // One (optional) input port and at least one output port. Instruments
+        // like Surge expose extra auxiliary outputs; the host must still supply
+        // a buffer for every advertised port.
+        if outputs == 0 || inputs > 1 {
             return Err(HostError::Ports);
         }
 
@@ -170,25 +189,51 @@ impl RawClapPlugin {
             port_type: null(),
             in_place_pair: 0,
         };
-        // SAFETY: `get` is the plugin callback and `info` is a live out-param.
-        if !unsafe { get(self.plugin, 0, true, &mut info) } {
-            return Err(HostError::Ports);
+        let input_channels = if inputs == 1 {
+            // SAFETY: `get` is the plugin callback and `info` is a live out-param.
+            if !unsafe { get(self.plugin, 0, true, &mut info) } {
+                return Err(HostError::Ports);
+            }
+            info.channel_count
+        } else {
+            0
+        };
+        let mut output_ports = Vec::with_capacity(outputs as usize);
+        for port in 0..outputs {
+            // SAFETY: `get` is the plugin callback and `info` is a live out-param.
+            if !unsafe { get(self.plugin, port, false, &mut info) } {
+                return Err(HostError::Ports);
+            }
+            output_ports.push(info.channel_count as usize);
         }
-        let input_channels = info.channel_count;
-        // SAFETY: `get` is the plugin callback and `info` is a live out-param.
-        if !unsafe { get(self.plugin, 0, false, &mut info) } {
-            return Err(HostError::Ports);
-        }
-        if info.channel_count != input_channels {
-            return Err(HostError::Ports);
-        }
-        if input_channels as usize != channels {
+        let main_channels = output_ports[0];
+        if main_channels != channels {
             return Err(HostError::Channels {
                 expected: channels,
-                got: input_channels,
+                got: main_channels as u32,
             });
         }
+        if input_channels != 0 && input_channels as usize != main_channels {
+            return Err(HostError::Ports);
+        }
+        self.input_channels.set(input_channels as usize);
+        self.output_ports.set(output_ports);
         Ok(())
+    }
+
+    /// Channels on the plugin's input port (0 for instruments).
+    pub(crate) fn input_channels(&self) -> usize {
+        self.input_channels.get()
+    }
+
+    /// Block size the plugin was activated with.
+    pub(crate) fn frames(&self) -> usize {
+        self.frames
+    }
+
+    /// Channel count of every output port (the main bus is index 0).
+    pub(crate) fn output_ports(&self) -> Vec<usize> {
+        self.output_ports.take()
     }
 
     /// Fetch a plugin extension vtable, or `None` when the plugin lacks it.
@@ -574,6 +619,8 @@ unsafe fn plugin_latency(plugin: *const clap_plugin) -> usize {
 
 impl Drop for RawClapPlugin {
     fn drop(&mut self) {
+        // Timers call back into the plugin, so they must be gone first.
+        self.host_data.stop_timers();
         // SAFETY: `self.plugin` is a valid, live plugin pointer owned by this
         // value; the lifecycle callbacks are invoked in the required order.
         unsafe {
