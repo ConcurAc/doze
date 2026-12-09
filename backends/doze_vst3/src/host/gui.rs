@@ -4,17 +4,13 @@ use std::{ffi::c_char, ptr::null_mut, sync::Arc};
 
 use doze_host::{GuiHost, HostGui, WindowApi, WindowHandle};
 use vst3::Steinberg::{
-    FIDString, IPluginBaseTrait, IPluginFactoryTrait, IPlugView, IPlugViewTrait, ViewRect,
-    kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeWaylandSurfaceID,
-    kPlatformTypeX11EmbedWindowID, kResultOk,
+    FIDString, IPlugView, IPlugViewTrait, ViewRect, kPlatformTypeHWND, kPlatformTypeNSView,
+    kPlatformTypeWaylandSurfaceID, kPlatformTypeX11EmbedWindowID, kResultOk,
 };
-use vst3::Steinberg::Vst::{
-    IComponentHandler, IEditController, IEditControllerTrait, IEditController_iid,
-};
+use vst3::Steinberg::Vst::{IEditController, IEditControllerTrait};
 use vst3::{ComPtr, ComWrapper};
 
 use super::frame::Vst3PlugFrame;
-use super::handler::HostComponentHandler;
 use super::library::Vst3Library;
 
 /// The VST3 platform-type string matching a [`WindowApi`].
@@ -29,12 +25,11 @@ fn platform_type(api: WindowApi) -> FIDString {
 
 /// A plugin window controlled by the host.
 ///
-/// Owns its `IEditController` (and the plugin instance behind it) for the
-/// view's lifetime; the host releases the view before the controller drops.
+/// Borrows the instance's `IEditController`; the instance keeps it alive for
+/// at least as long as the view, so the host releases the view first.
 pub struct Vst3Gui {
     _library: Arc<Vst3Library>,
     _controller: ComPtr<IEditController>,
-    _handler: ComWrapper<HostComponentHandler>,
     _frame: Option<ComWrapper<Vst3PlugFrame>>,
     view: ComPtr<IPlugView>,
 }
@@ -42,38 +37,15 @@ pub struct Vst3Gui {
 unsafe impl Send for Vst3Gui {}
 
 impl Vst3Gui {
-    /// Create the controller and ask it for a view. `None` when the plugin
-    /// exposes no GUI. Installs a [`HostComponentHandler`] so editor edits
-    /// update the controller's parameter state, and, when `gui_host` is
-    /// present, an `IPlugFrame` forwarding resize requests to it.
+    /// Ask `controller` for a view. `None` when it exposes no GUI. When
+    /// `gui_host` is present, installs an `IPlugFrame` forwarding resize
+    /// requests to it.
     pub(crate) fn create(
         library: Arc<Vst3Library>,
+        controller: ComPtr<IEditController>,
         gui_host: Option<Arc<dyn GuiHost>>,
     ) -> Option<Self> {
-        let factory = library.factory();
-        let mut controller_ptr = null_mut();
         // SAFETY: pointer validity follows the VST3 contract at this call site.
-        let result = unsafe {
-            factory.createInstance(library.controller_cid(), IEditController_iid.as_ptr(), &mut controller_ptr)
-        };
-        if result != kResultOk || controller_ptr.is_null() {
-            return None;
-        }
-        let controller =
-            // SAFETY: the pointer is a live COM object owned by this value.
-            unsafe { ComPtr::<IEditController>::from_raw(controller_ptr as *mut IEditController)? };
-
-        if unsafe { controller.initialize(null_mut()) } != kResultOk {
-            return None;
-        }
-
-        let handler = ComWrapper::new(HostComponentHandler::new(controller.clone()));
-        let handler_ptr = handler.to_com_ptr::<IComponentHandler>()?;
-        // SAFETY: pointer validity follows the VST3 contract at this call site.
-        if unsafe { controller.setComponentHandler(handler_ptr.as_ptr()) } != kResultOk {
-            return None;
-        }
-
         let view_ptr = unsafe { controller.createView(null_mut::<c_char>()) };
         let view = unsafe { ComPtr::<IPlugView>::from_raw(view_ptr)? };
 
@@ -93,7 +65,6 @@ impl Vst3Gui {
         Some(Self {
             _library: library,
             _controller: controller,
-            _handler: handler,
             _frame: frame,
             view,
         })

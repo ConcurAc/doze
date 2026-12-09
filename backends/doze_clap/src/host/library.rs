@@ -16,10 +16,11 @@ use clap_sys::{
     },
     factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory},
     host::clap_host,
+    plugin::clap_plugin_descriptor,
     version::CLAP_VERSION,
 };
 
-use doze_host::HostError;
+use doze_host::{HostError, PluginDescriptor};
 
 use super::instance::ClapInstance;
 
@@ -39,7 +40,13 @@ unsafe impl Sync for ClapLibrary {}
 
 impl ClapLibrary {
     /// Open `path` and call the CLAP entry `init` once.
+    ///
+    /// `path` may be a `.clap` file or a bundle directory; bundles are resolved
+    /// to their inner library first.
     pub fn load(path: &Path) -> Result<Arc<Self>, HostError> {
+        let binary = doze_host::discovery::resolve_binary(path)
+            .ok_or_else(|| HostError::Load(format!("no library in {}", path.display())))?;
+        let path = binary.as_path();
         // SAFETY: `path` was supplied by the caller; opening a shared library
         // is unsafe only against concurrent mutation of the file.
         let library = unsafe { libloading::Library::new(path) }
@@ -97,6 +104,54 @@ impl ClapLibrary {
     ) -> Result<ClapInstance, HostError> {
         ClapInstance::create(self.clone(), sample_rate, channels, frames)
     }
+
+    /// Metadata for every plugin in the library, without instantiation.
+    pub fn descriptors(&self) -> Vec<PluginDescriptor> {
+        // SAFETY: `factory` is valid for this library's lifetime.
+        let factory = unsafe { &*self.factory };
+        let (Some(count), Some(get_descriptor)) =
+            (factory.get_plugin_count, factory.get_plugin_descriptor)
+        else {
+            return Vec::new();
+        };
+        // SAFETY: `count` is the factory callback and `self.factory` is valid.
+        (0..unsafe { count(self.factory) })
+            .filter_map(|index| {
+                // SAFETY: `get_descriptor` is the factory callback and `index`
+                // is below its reported count.
+                let descriptor = unsafe { get_descriptor(self.factory, index) };
+                // SAFETY: a non-null result points to a live descriptor owned
+                // by the library.
+                unsafe { descriptor.as_ref() }
+            })
+            .map(|descriptor: &clap_plugin_descriptor| PluginDescriptor {
+                id: cstr_or_empty(descriptor.id),
+                name: cstr_or_empty(descriptor.name),
+                vendor: cstr_or_empty(descriptor.vendor),
+                version: cstr_or_empty(descriptor.version),
+                category: first_feature(descriptor.features),
+            })
+            .collect()
+    }
+}
+
+/// Read a NUL-terminated string, or `""` when the pointer is null.
+fn cstr_or_empty(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    // SAFETY: non-null CLAP strings are NUL-terminated and owned by the plugin.
+    unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+}
+
+/// Read the first entry of a null-terminated CLAP feature list.
+fn first_feature(features: *const *const c_char) -> Option<String> {
+    if features.is_null() {
+        return None;
+    }
+    // SAFETY: the list is null-terminated and owned by the plugin.
+    let first = unsafe { *features };
+    (!first.is_null()).then(|| cstr_or_empty(first))
 }
 
 impl Drop for ClapLibrary {

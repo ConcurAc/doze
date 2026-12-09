@@ -10,11 +10,11 @@ use std::{
 };
 
 use vst3::Steinberg::{
-    FIDString, IPluginFactory, IPluginFactoryTrait, PClassInfo, TUID, char8, kResultOk,
+    FIDString, IPluginFactory, IPluginFactoryTrait, PClassInfo, PFactoryInfo, TUID, char8, kResultOk,
 };
 use vst3::ComPtr;
 
-use doze_host::HostError;
+use doze_host::{HostError, PluginDescriptor};
 
 use super::instance::Vst3Instance;
 
@@ -50,10 +50,39 @@ fn fixed_string(buf: &[char8]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// Call `f` with each class the factory advertises.
+fn each_class(factory: &ComPtr<IPluginFactory>, mut f: impl FnMut(&PClassInfo)) {
+    // SAFETY: pointer validity follows the VST3 contract at this call site.
+    let count = unsafe { factory.countClasses() };
+    for index in 0..count.max(0) {
+        let mut info = PClassInfo {
+            cid: [0; 16],
+            cardinality: 0,
+            category: [0; 32],
+            name: [0; 64],
+        };
+        // SAFETY: pointer validity follows the VST3 contract at this call site.
+        if unsafe { factory.getClassInfo(index, &mut info) } == kResultOk {
+            f(&info);
+        }
+    }
+}
+
+/// Hex encoding of a class id, usable as a stable key.
+fn hex_cid(cid: &TUID) -> String {
+    cid.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 impl Vst3Library {
     /// Open `path`, call `ModuleEntry`, and discover the first component and
     /// controller class ids.
+    ///
+    /// `path` may be a `.vst3` file or a bundle directory; bundles are resolved
+    /// to their inner library first.
     pub fn load(path: &Path) -> Result<Arc<Self>, HostError> {
+        let binary = doze_host::discovery::resolve_binary(path)
+            .ok_or_else(|| HostError::Load(format!("no library in {}", path.display())))?;
+        let path = binary.as_path();
         // SAFETY: pointer validity follows the VST3 contract at this call site.
         let library = unsafe { libloading::Library::new(path) }
             .map_err(|e| HostError::Load(e.to_string()))?;
@@ -127,6 +156,38 @@ impl Vst3Library {
 
     pub(crate) fn factory(&self) -> &ComPtr<IPluginFactory> {
         &self.factory
+    }
+
+    /// Metadata for every audio module class, without instantiating.
+    ///
+    /// ponytail: `version` stays empty; it lives in `PClassInfo2`/`3`, which
+    /// this factory scan does not query. Add when a UI needs version strings.
+    pub fn descriptors(&self) -> Vec<PluginDescriptor> {
+        let mut factory_info = PFactoryInfo {
+            vendor: [0; 64],
+            url: [0; 256],
+            email: [0; 128],
+            flags: 0,
+        };
+        // SAFETY: pointer validity follows the VST3 contract at this call site.
+        let vendor = if unsafe { self.factory.getFactoryInfo(&mut factory_info) } == kResultOk {
+            fixed_string(&factory_info.vendor)
+        } else {
+            String::new()
+        };
+        let mut out = Vec::new();
+        each_class(&self.factory, |info| {
+            if fixed_string(&info.category) == "Audio Module Class" {
+                out.push(PluginDescriptor {
+                    id: hex_cid(&info.cid),
+                    name: fixed_string(&info.name),
+                    vendor: vendor.clone(),
+                    version: String::new(),
+                    category: None,
+                });
+            }
+        });
+        out
     }
 }
 

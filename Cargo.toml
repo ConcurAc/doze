@@ -38,9 +38,12 @@ doze_vst3 = { path = "backends/doze_vst3", version = "0.2" }
 [features]
 clap = ["dep:doze_clap"]
 vst3 = ["dep:doze_vst3"]
+host = ["dep:doze_host", "dep:doze_graph", "doze_clap?/host", "doze_vst3?/host"]
 
 [dependencies]
 doze_plugin.workspace = true
 doze_common.workspace = true
 doze_clap = { workspace = true, optional = true }
 doze_vst3 = { workspace = true, optional = true }
+doze_host = { workspace = true, optional = true }
+doze_graph = { workspace = true, optional = true }

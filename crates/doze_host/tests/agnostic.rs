@@ -7,6 +7,57 @@ struct FakeInst {
 }
 struct FakeGui;
 
+struct FakeParams {
+    value: std::cell::Cell<f64>,
+}
+
+struct FakeState {
+    data: std::cell::RefCell<Vec<u8>>,
+}
+
+impl HostState for FakeState {
+    fn save(&self) -> Option<Vec<u8>> {
+        Some(self.data.borrow().clone())
+    }
+    fn load(&self, data: &[u8]) -> bool {
+        *self.data.borrow_mut() = data.to_vec();
+        true
+    }
+}
+
+impl HostParams for FakeParams {
+    fn count(&self) -> usize {
+        1
+    }
+    fn info(&self, index: usize) -> Option<ParamInfo> {
+        (index == 0).then(|| ParamInfo {
+            id: 7,
+            name: "gain".into(),
+            min: 0.0,
+            max: 2.0,
+            default: 1.0,
+            step_count: None,
+            flags: ParamFlags {
+                automatable: true,
+                ..Default::default()
+            },
+        })
+    }
+    fn get(&self, id: ParamId) -> Option<f64> {
+        (id == 7).then(|| self.value.get())
+    }
+    fn set(&self, id: ParamId, normalized: f64) -> bool {
+        if id != 7 {
+            return false;
+        }
+        self.value.set(normalized.clamp(0.0, 1.0));
+        true
+    }
+    fn value_to_text(&self, id: ParamId, normalized: f64) -> Option<String> {
+        (id == 7).then(|| format!("{normalized:.2}"))
+    }
+}
+
 struct FakeNode {
     channels: usize,
 }
@@ -42,9 +93,12 @@ impl HostGui for FakeGui {
 }
 
 impl HostApi for Fake {
+    const SUFFIX: &'static str = "fake";
     type Library = FakeLib;
     type Instance = FakeInst;
     type Gui = FakeGui;
+    type Params = FakeParams;
+    type State = FakeState;
     type Node = FakeNode;
     fn load(_p: &Path) -> Result<Self::Library, HostError> {
         Ok(FakeLib)
@@ -57,8 +111,27 @@ impl HostApi for Fake {
     ) -> Result<Self::Instance, HostError> {
         Ok(FakeInst { channels })
     }
+    fn descriptors(_l: &Self::Library) -> Vec<PluginDescriptor> {
+        vec![PluginDescriptor {
+            id: "fake.plugin".into(),
+            name: "Fake".into(),
+            vendor: "doze".into(),
+            version: "1.0".into(),
+            category: Some("effect".into()),
+        }]
+    }
     fn gui(_i: &Self::Instance) -> Option<Self::Gui> {
         Some(FakeGui)
+    }
+    fn params(_i: &Self::Instance) -> Option<Self::Params> {
+        Some(FakeParams {
+            value: std::cell::Cell::new(0.5),
+        })
+    }
+    fn state(_i: &Self::Instance) -> Option<Self::State> {
+        Some(FakeState {
+            data: std::cell::RefCell::new(vec![1, 2, 3]),
+        })
     }
     fn node(i: Self::Instance) -> Self::Node {
         FakeNode {
@@ -92,4 +165,50 @@ fn host_gui_defaults_are_permissive() {
     assert!(gui.adjust_size(&mut size));
     gui.set_title("untitled");
     gui.set_transient(None);
+}
+
+#[test]
+fn scan_finds_matching_entries_recursively() {
+    let root = std::env::temp_dir().join(format!("doze-scan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("nested")).unwrap();
+    std::fs::write(root.join("a.fake"), b"").unwrap();
+    std::fs::write(root.join("nested/b.fake"), b"").unwrap();
+    std::fs::write(root.join("ignored.txt"), b"").unwrap();
+
+    let found = discovery::scan::<Fake>(&root);
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|(_, d)| d.name == "Fake"));
+    assert!(found.iter().any(|(p, _)| p.ends_with("a.fake")));
+    assert!(found.iter().any(|(p, _)| p.ends_with("nested/b.fake")));
+
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(discovery::scan::<Fake>(&root).is_empty());
+}
+
+#[test]
+fn host_state_round_trips() {
+    let lib = Fake::load(Path::new("x")).unwrap();
+    let inst = Fake::instantiate(&lib, 48_000.0, 2, 512).unwrap();
+    let state = Fake::state(&inst).unwrap();
+    assert_eq!(state.save().as_deref(), Some(&[1, 2, 3][..]));
+    assert!(state.load(&[9, 8]));
+    assert_eq!(state.save().as_deref(), Some(&[9, 8][..]));
+}
+
+#[test]
+fn host_params_get_set_and_normalize() {
+    let lib = Fake::load(Path::new("x")).unwrap();
+    let inst = Fake::instantiate(&lib, 48_000.0, 2, 512).unwrap();
+    let params = Fake::params(&inst).unwrap();
+    assert_eq!(params.count(), 1);
+    let info = params.info(0).unwrap();
+    assert_eq!(info.id, 7);
+    assert_eq!(info.normalize(1.0), 0.5);
+    assert_eq!(info.denormalize(0.75), 1.5);
+    assert_eq!(params.get(7), Some(0.5));
+    assert!(params.set(7, 0.25));
+    assert_eq!(params.get(7), Some(0.25));
+    assert!(!params.set(99, 0.5));
+    assert_eq!(params.value_to_text(7, 0.25).as_deref(), Some("0.25"));
 }

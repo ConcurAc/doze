@@ -10,11 +10,15 @@ mod handler;
 mod instance;
 mod library;
 mod node;
+mod params;
+mod state;
 
 pub use gui::Vst3Gui;
 pub use instance::Vst3Instance;
 pub use library::Vst3Library;
 pub use node::Vst3Node;
+pub use params::Vst3Params;
+pub use state::Vst3State;
 
 use std::{path::Path, sync::Arc};
 
@@ -23,9 +27,13 @@ use doze_host::HostError;
 use crate::Vst3;
 
 impl doze_host::HostApi for Vst3 {
+    const SUFFIX: &'static str = "vst3";
+
     type Library = Arc<Vst3Library>;
     type Instance = Vst3Instance;
     type Gui = Vst3Gui;
+    type Params = Vst3Params;
+    type State = Vst3State;
     type Node = Vst3Node;
 
     fn load(path: &Path) -> Result<Self::Library, HostError> {
@@ -41,8 +49,20 @@ impl doze_host::HostApi for Vst3 {
         library.instantiate(sample_rate, channels, frames)
     }
 
+    fn descriptors(library: &Self::Library) -> Vec<doze_host::PluginDescriptor> {
+        library.descriptors()
+    }
+
     fn gui(instance: &Self::Instance) -> Option<Self::Gui> {
         instance.gui()
+    }
+
+    fn params(instance: &Self::Instance) -> Option<Self::Params> {
+        instance.params()
+    }
+
+    fn state(instance: &Self::Instance) -> Option<Self::State> {
+        instance.state()
     }
 
     fn node(instance: Self::Instance) -> Self::Node {

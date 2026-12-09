@@ -8,11 +8,15 @@ mod gui;
 mod instance;
 mod library;
 mod node;
+mod params;
+mod state;
 
 pub use gui::ClapGui;
 pub use instance::ClapInstance;
 pub use library::ClapLibrary;
 pub use node::ClapNode;
+pub use params::ClapParams;
+pub use state::ClapState;
 
 use std::{path::Path, sync::Arc};
 
@@ -21,9 +25,13 @@ use doze_host::HostError;
 use crate::Clap;
 
 impl doze_host::HostApi for Clap {
+    const SUFFIX: &'static str = "clap";
+
     type Library = Arc<ClapLibrary>;
     type Instance = ClapInstance;
     type Gui = ClapGui;
+    type Params = ClapParams;
+    type State = ClapState;
     type Node = ClapNode;
 
     fn load(path: &Path) -> Result<Self::Library, HostError> {
@@ -39,8 +47,20 @@ impl doze_host::HostApi for Clap {
         library.instantiate(sample_rate, channels, frames)
     }
 
+    fn descriptors(library: &Self::Library) -> Vec<doze_host::PluginDescriptor> {
+        library.descriptors()
+    }
+
     fn gui(instance: &Self::Instance) -> Option<Self::Gui> {
         instance.gui()
+    }
+
+    fn params(instance: &Self::Instance) -> Option<Self::Params> {
+        instance.params()
+    }
+
+    fn state(instance: &Self::Instance) -> Option<Self::State> {
+        instance.state()
     }
 
     fn node(instance: Self::Instance) -> Self::Node {

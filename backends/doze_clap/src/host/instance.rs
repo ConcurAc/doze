@@ -196,6 +196,18 @@ impl ClapInstance {
         unsafe { super::gui::plugin_gui(self.plugin) }
     }
 
+    /// The plugin's parameters, if it exposes `clap.params`.
+    pub fn params(&self) -> Option<super::params::ClapParams> {
+        // SAFETY: `self.plugin` is a valid, live plugin pointer.
+        unsafe { super::params::ClapParams::new(self.plugin) }
+    }
+
+    /// The plugin's state, if it exposes `clap.state`.
+    pub fn state(&self) -> Option<super::state::ClapState> {
+        // SAFETY: `self.plugin` is a valid, live plugin pointer.
+        unsafe { super::state::ClapState::new(self.plugin) }
+    }
+
     /// Install the sink that receives this instance's GUI requests
     /// (`clap_host_gui` resize/show/hide/close callbacks).
     ///

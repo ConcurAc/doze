@@ -86,6 +86,7 @@ impl Node<f32> for Vst3Node {
     }
 
     fn latency(&self) -> usize {
-        0
+        // SAFETY: pointer validity follows the VST3 contract at this call site.
+        unsafe { self.instance.audio.getLatencySamples() }.max(0) as usize
     }
 }

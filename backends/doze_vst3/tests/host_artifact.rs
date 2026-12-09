@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use doze_host::{HostApi, HostError};
+use doze_host::{HostApi, HostError, HostState};
 use doze_vst3::{Vst3, host::Vst3Node};
 
 // Artifact tests load a real .vst3 module; skip without the env var.
@@ -80,4 +80,31 @@ fn gui_extension_when_artifact_present() {
     let gui = Vst3::gui(&inst).expect("plugin exposes a GUI");
     assert!(gui.create(WindowApi::X11, false));
     assert!(gui.get_size().is_some());
+}
+
+#[test]
+fn state_round_trip_when_artifact_present() {
+    let Ok(path) = std::env::var("DOZE_TEST_VST3") else {
+        return;
+    };
+    let _guard = ARTIFACT_LOCK.lock().unwrap();
+    let lib = Vst3::load(Path::new(&path)).unwrap();
+    let inst = Vst3::instantiate(&lib, 48_000.0, 2, 512).unwrap();
+    let state = Vst3::state(&inst).expect("state");
+    let saved = state.save().expect("save");
+    assert!(!saved.is_empty());
+    assert!(state.load(&saved));
+}
+
+#[test]
+fn describes_plugins_when_artifact_present() {
+    let Ok(path) = std::env::var("DOZE_TEST_VST3") else {
+        return;
+    };
+    let _guard = ARTIFACT_LOCK.lock().unwrap();
+    let lib = Vst3::load(Path::new(&path)).unwrap();
+    let descriptors = Vst3::descriptors(&lib);
+    assert!(!descriptors.is_empty());
+    assert!(!descriptors[0].id.is_empty());
+    assert!(!descriptors[0].name.is_empty());
 }

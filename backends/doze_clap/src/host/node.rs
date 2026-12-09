@@ -3,6 +3,8 @@ use std::ptr::{null, null_mut};
 use clap_sys::{
     audio_buffer::clap_audio_buffer,
     events::{clap_event_header, clap_input_events, clap_output_events},
+    ext::latency::{CLAP_EXT_LATENCY, clap_plugin_latency},
+    plugin::clap_plugin,
     process::clap_process,
 };
 use doze_graph::{Block, BlockMut, Node};
@@ -103,8 +105,28 @@ impl Node<f32> for ClapNode {
     }
 
     fn latency(&self) -> usize {
-        0
+        plugin_latency(self.instance.plugin())
     }
+}
+
+/// Report the plugin's `clap.latency`, or `0` when it exposes none.
+fn plugin_latency(plugin: *const clap_plugin) -> usize {
+    // SAFETY: `plugin` is a valid, live plugin pointer owned by the node.
+    let Some(get_extension) = (unsafe { (*plugin).get_extension }) else {
+        return 0;
+    };
+    // SAFETY: `get_extension` is the plugin callback and `plugin` is valid.
+    let ext = unsafe { get_extension(plugin, CLAP_EXT_LATENCY.as_ptr()) };
+    if ext.is_null() {
+        return 0;
+    }
+    // SAFETY: a non-null result points to a valid `clap_plugin_latency`.
+    let latency = unsafe { *(ext as *const clap_plugin_latency) };
+    let Some(get) = latency.get else {
+        return 0;
+    };
+    // SAFETY: `get` is the plugin callback and `plugin` is valid.
+    unsafe { get(plugin) as usize }
 }
 
 /// `clap_input_events.size` callback; this host feeds no events.

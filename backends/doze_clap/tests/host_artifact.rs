@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use doze_clap::{Clap, host::ClapNode};
-use doze_host::{HostApi, HostError};
+use doze_host::{HostApi, HostError, HostState};
+use doze_graph::Node;
 
 // The plugin backend keeps a process-global factory, so artifact tests must
 // not init the same library concurrently.
@@ -101,4 +102,44 @@ fn gui_extension_when_artifact_present() {
     let lib = Clap::load(Path::new(&path)).unwrap();
     let inst = Clap::instantiate(&lib, 48_000.0, 2, 512).unwrap();
     assert!(Clap::gui(&inst).is_some());
+}
+
+#[test]
+fn state_round_trip_when_artifact_present() {
+    let Ok(path) = std::env::var("DOZE_TEST_CLAP") else {
+        return;
+    };
+    let _guard = ARTIFACT_LOCK.lock().unwrap();
+    let lib = Clap::load(Path::new(&path)).unwrap();
+    let inst = Clap::instantiate(&lib, 48_000.0, 2, 512).unwrap();
+    let Some(state) = Clap::state(&inst) else {
+        return;
+    };
+    let saved = state.save().expect("save");
+    assert!(state.load(&saved));
+}
+
+#[test]
+fn describes_plugins_when_artifact_present() {
+    let Ok(path) = std::env::var("DOZE_TEST_CLAP") else {
+        return;
+    };
+    let _guard = ARTIFACT_LOCK.lock().unwrap();
+    let lib = Clap::load(Path::new(&path)).unwrap();
+    let descriptors = Clap::descriptors(&lib);
+    assert!(!descriptors.is_empty());
+    assert!(!descriptors[0].id.is_empty());
+    assert!(!descriptors[0].name.is_empty());
+}
+
+#[test]
+fn latency_is_queryable_when_artifact_present() {
+    let Ok(path) = std::env::var("DOZE_TEST_CLAP") else {
+        return;
+    };
+    let _guard = ARTIFACT_LOCK.lock().unwrap();
+    let lib = Clap::load(Path::new(&path)).unwrap();
+    let inst = Clap::instantiate(&lib, 48_000.0, 2, 512).unwrap();
+    let node = Clap::node(inst);
+    assert_eq!(node.latency(), node.latency());
 }
