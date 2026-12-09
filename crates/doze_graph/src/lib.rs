@@ -6,7 +6,9 @@
 //! nodes. Compile once off the audio thread (`InnerGraph::compile`), then
 //! `process_block` / `process_events` run allocation-, lock- and panic-free.
 //!
-//! v1 constraints: DAG only, single-input/single-output, mono edges.
+//! v1 constraints: DAG only, mono edges. [`InnerGraph`] is single-input/
+//! single-output and nests as a [`Node`]; [`InnerGraph::process_io`] exposes
+//! multi-input/multi-output (MIMO) routing without leaving the same engine.
 //! `process_events` splits blocks at sample-accurate offsets and fires a caller
 //! callback; routing an event to a specific node is the caller's job (deferred
 //! to the `doze_host` layer).

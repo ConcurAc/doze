@@ -27,8 +27,8 @@ struct Plan<T, H> {
     outputs: Vec<Box<[T]>>,
     block_size: usize,
     channels: usize,
-    source: usize,
-    sink: usize,
+    sources: Vec<usize>,
+    sinks: Vec<usize>,
     latency: usize,
 }
 
@@ -43,12 +43,8 @@ pub enum CompileError {
     Cycle,
     /// No node has zero inputs.
     NoSource,
-    /// More than one node has zero inputs.
-    MultipleSources,
     /// No node has zero outputs.
     NoSink,
-    /// More than one node has zero outputs.
-    MultipleSinks,
 }
 
 /// Storage-agnostic compiled audio graph. Build it, call [`compile`](Self::compile)
@@ -202,8 +198,11 @@ where
     EdgeStorage: LinearStorage<Edge<NodeStorage::Handle>, Handle = usize>,
     NodeStorage::Handle: Copy + PartialEq,
 {
-    /// Topologically sort the graph, validate it (DAG, SISO) and allocate the
-    /// per-node planar buffers. Not RT-safe — call off the audio thread.
+    /// Topologically sort the graph, validate it (DAG) and allocate the
+    /// per-node planar buffers. Multiple sources/sinks are allowed: they are
+    /// external buses for [`process_io`](Self::process_io); the SISO
+    /// convenience methods use the first of each. Not RT-safe — call off the
+    /// audio thread.
     pub fn compile(&mut self, config: crate::Config) -> Result<(), CompileError> {
         let count = self.handles.len();
         if count == 0 {
@@ -262,17 +261,12 @@ where
 
         let sources: Vec<usize> = (0..count).filter(|&i| indegree[i] == 0).collect();
         let sinks: Vec<usize> = (0..count).filter(|&i| outdegree[i] == 0).collect();
-        match sources.len() {
-            0 => return Err(CompileError::NoSource),
-            1 => {}
-            _ => return Err(CompileError::MultipleSources),
+        if sources.is_empty() {
+            return Err(CompileError::NoSource);
         }
-        match sinks.len() {
-            0 => return Err(CompileError::NoSink),
-            1 => {}
-            _ => return Err(CompileError::MultipleSinks),
+        if sinks.is_empty() {
+            return Err(CompileError::NoSink);
         }
-        let (source_index, sink_index) = (sources[0], sinks[0]);
 
         let mut position = Vec::<usize>::new();
         for _ in 0..count {
@@ -281,6 +275,8 @@ where
         for (order_index, &node_index) in topo.iter().enumerate() {
             position[node_index] = order_index;
         }
+        let source_positions: Vec<usize> = sources.iter().map(|&s| position[s]).collect();
+        let sink_positions: Vec<usize> = sinks.iter().map(|&s| position[s]).collect();
 
         let mut order = Vec::with_capacity(count);
         for &node_index in &topo {
@@ -307,7 +303,7 @@ where
                 .unwrap_or(0);
             dist[node_index] = upstream + node_latency;
         }
-        let latency = dist[sink_index];
+        let latency = sinks.iter().map(|&s| dist[s]).max().unwrap_or(0);
 
         let width = channels * block_size;
         let mut inputs = Vec::with_capacity(count);
@@ -323,15 +319,16 @@ where
             outputs,
             block_size,
             channels,
-            source: position[source_index],
-            sink: position[sink_index],
+            sources: source_positions,
+            sinks: sink_positions,
             latency,
         });
         Ok(())
     }
 
-    /// Process one planar block (`channels * frames` samples). Allocation-free,
-    /// panic-free (asserts in debug only). Sub-blocks of any length are allowed.
+    /// Process one planar block (`channels * frames` samples), SISO path:
+    /// first source bus in, first sink bus out. Allocation-free, panic-free
+    /// (asserts in debug only). Sub-blocks of any length are allowed.
     pub fn process_block(&mut self, input: &[T], output: &mut [T]) {
         let Some(plan) = self.plan.as_ref() else {
             debug_assert!(false, "process_block on uncompiled graph");
@@ -352,7 +349,72 @@ where
         self.process_range(input, output);
     }
 
+    /// Process multiple external buses (MIMO). `inputs[i]` feeds source `i`;
+    /// extra sources get silence (generators). `outputs[i]` receives sink `i`;
+    /// extra sinks are dropped (taps). Allocation-free after [`compile`](Self::compile).
+    pub fn process_io(&mut self, inputs: &[Block<'_, T>], outputs: &mut [BlockMut<'_, T>]) {
+        let block_size = match self.plan.as_ref() {
+            Some(plan) => plan.block_size,
+            None => {
+                debug_assert!(false, "process_io on uncompiled graph");
+                return;
+            }
+        };
+        let frames = inputs
+            .iter()
+            .map(Block::frames)
+            .min()
+            .unwrap_or(block_size)
+            .min(block_size)
+            .min(
+                outputs
+                    .iter()
+                    .map(BlockMut::frames)
+                    .min()
+                    .unwrap_or(block_size),
+            );
+        if frames == 0 {
+            return;
+        }
+
+        {
+            let Some(plan) = self.plan.as_mut() else {
+                return;
+            };
+            let channels = plan.channels;
+            for (i, &pos) in plan.sources.iter().enumerate() {
+                fill_plan_block(
+                    &mut plan.inputs[pos],
+                    inputs.get(i),
+                    channels,
+                    block_size,
+                    frames,
+                );
+            }
+        }
+
+        self.run_nodes(frames);
+
+        let Some(plan) = self.plan.as_ref() else {
+            return;
+        };
+        let (channels, block_size) = (plan.channels, plan.block_size);
+        for (i, &pos) in plan.sinks.iter().enumerate() {
+            let Some(dst_block) = outputs.get_mut(i) else {
+                continue;
+            };
+            for c in 0..channels {
+                let Some(dst) = dst_block.channel_mut(c) else {
+                    continue;
+                };
+                let base = c * block_size;
+                dst[..frames].copy_from_slice(&plan.outputs[pos][base..base + frames]);
+            }
+        }
+    }
+
     /// Process a planar block view in place, leaving the result in `output`.
+    /// SISO: feeds the first source and copies the first sink.
     fn process_range(&mut self, input: Block<'_, T>, output: BlockMut<'_, T>) {
         let (channels, block_size) = match self.plan.as_ref() {
             Some(plan) => (plan.channels, plan.block_size),
@@ -374,11 +436,10 @@ where
             let Some(plan) = self.plan.as_mut() else {
                 return;
             };
-            let source = plan.source;
-            for c in 0..channels {
-                let Some(ch) = input.channel(c) else { continue };
-                let base = c * block_size;
-                plan.inputs[source][base..base + frames].copy_from_slice(&ch[..frames]);
+            let channels = plan.channels;
+            for (i, &pos) in plan.sources.iter().enumerate() {
+                let src = (i == 0).then_some(&input);
+                fill_plan_block(&mut plan.inputs[pos], src, channels, block_size, frames);
             }
         }
 
@@ -387,26 +448,28 @@ where
         let Some(plan) = self.plan.as_ref() else {
             return;
         };
-        let sink = plan.sink;
-        let base_of = |c: usize| c * block_size;
+        let (channels, block_size) = (plan.channels, plan.block_size);
+        let Some(&sink) = plan.sinks.first() else {
+            return;
+        };
         let mut output = output;
         for c in 0..channels {
             let Some(dst) = output.channel_mut(c) else {
                 continue;
             };
-            let base = base_of(c);
+            let base = c * block_size;
             dst[..frames].copy_from_slice(&plan.outputs[sink][base..base + frames]);
         }
     }
 
     /// Run every order step over `[0, frames)` of the plan buffers. Assumes the
-    /// source input buffer is already filled. Leaves the result in the sink output.
+    /// source input buffers are already filled. Leaves each sink's result in its
+    /// output buffer.
     fn run_nodes(&mut self, frames: usize) {
         let Self { nodes, plan, .. } = self;
         let Some(plan) = plan.as_mut() else {
             return;
         };
-        let source = plan.source;
         let channels = plan.channels;
         let block_size = plan.block_size;
         let order = &plan.order;
@@ -414,17 +477,16 @@ where
         let outputs = &mut plan.outputs;
 
         for order_index in 0..order.len() {
-            if order_index != source {
-                // Every non-source node has at least one predecessor (validated).
-                if let Some((&first, rest)) = order[order_index].inputs.split_first() {
-                    for c in 0..channels {
-                        let base = c * block_size;
-                        inputs[order_index][base..base + frames]
-                            .copy_from_slice(&outputs[first][base..base + frames]);
-                        for &pred in rest {
-                            for s in 0..frames {
-                                inputs[order_index][base + s] += outputs[pred][base + s];
-                            }
+            if let Some((&first, rest)) = order[order_index].inputs.split_first() {
+                // Sum every predecessor into this node's input buffer. Sources
+                // have no predecessors and keep whatever was loaded externally.
+                for c in 0..channels {
+                    let base = c * block_size;
+                    inputs[order_index][base..base + frames]
+                        .copy_from_slice(&outputs[first][base..base + frames]);
+                    for &pred in rest {
+                        for s in 0..frames {
+                            inputs[order_index][base + s] += outputs[pred][base + s];
                         }
                     }
                 }
@@ -519,6 +581,24 @@ where
     }
 }
 
+/// Copy an optional external block into a plan buffer, zero-filling when
+/// absent so generator sources start silent.
+fn fill_plan_block<T: Sample>(
+    buf: &mut [T],
+    input: Option<&Block<'_, T>>,
+    channels: usize,
+    block_size: usize,
+    frames: usize,
+) {
+    for c in 0..channels {
+        let base = c * block_size;
+        match input.and_then(|b| b.channel(c)) {
+            Some(ch) => buf[base..base + frames].copy_from_slice(&ch[..frames]),
+            None => buf[base..base + frames].fill(T::zeroed()),
+        }
+    }
+}
+
 fn zeroed_block<T: Sample>(len: usize) -> Box<[T]> {
     let mut block: Vec<T> = Vec::with_capacity(len);
     block.resize(len, T::zeroed());
@@ -550,7 +630,7 @@ pub mod heap {
 #[cfg(test)]
 mod tests {
     use super::{CompileError, stack};
-    use crate::{Config, node::Node};
+    use crate::{Block, BlockMut, Config, node::Node};
     use alloc::boxed::Box;
 
     struct Gain {
@@ -674,17 +754,75 @@ mod tests {
     }
 
     #[test]
-    fn multiple_sources_are_rejected() {
+    fn process_io_mixes_multiple_sources_into_one_sink() {
         let mut graph = graph();
-        let _ = graph.add_node(Gain::new(1.0, 0)).ok().unwrap();
-        let _ = graph.add_node(Gain::new(1.0, 0)).ok().unwrap();
-        assert_eq!(
-            graph.compile(Config {
-                block_size: 8,
-                channels: 1
-            }),
-            Err(CompileError::MultipleSources)
-        );
+        let a = graph.add_node(Gain::new(2.0, 0)).ok().unwrap();
+        let b = graph.add_node(Gain::new(3.0, 0)).ok().unwrap();
+        let sink = graph.add_node(Gain::new(1.0, 0)).ok().unwrap();
+        graph.connect(a, sink).unwrap();
+        graph.connect(b, sink).unwrap();
+        graph
+            .compile(Config {
+                block_size: 4,
+                channels: 1,
+            })
+            .unwrap();
+
+        let ia = [1.0f32; 4];
+        let ib = [2.0f32; 4];
+        let mut out = [0.0f32; 4];
+        let inputs = [
+            Block::new(&ia, 1, 4).unwrap(),
+            Block::new(&ib, 1, 4).unwrap(),
+        ];
+        let mut outputs = [BlockMut::new(&mut out, 1, 4).unwrap()];
+        graph.process_io(&inputs, &mut outputs);
+        assert_eq!(out, [8.0; 4]); // 1*2 + 2*3
+    }
+
+    #[test]
+    fn process_io_routes_one_source_to_multiple_sinks() {
+        let mut graph = graph();
+        let src = graph.add_node(Gain::new(1.0, 0)).ok().unwrap();
+        let left = graph.add_node(Gain::new(2.0, 0)).ok().unwrap();
+        let right = graph.add_node(Gain::new(3.0, 0)).ok().unwrap();
+        graph.connect(src, left).unwrap();
+        graph.connect(src, right).unwrap();
+        graph
+            .compile(Config {
+                block_size: 4,
+                channels: 1,
+            })
+            .unwrap();
+
+        let input = [1.0f32; 4];
+        let mut l = [0.0f32; 4];
+        let mut r = [0.0f32; 4];
+        let inputs = [Block::new(&input, 1, 4).unwrap()];
+        let mut outputs = [
+            BlockMut::new(&mut l, 1, 4).unwrap(),
+            BlockMut::new(&mut r, 1, 4).unwrap(),
+        ];
+        graph.process_io(&inputs, &mut outputs);
+        assert_eq!(l, [2.0; 4]);
+        assert_eq!(r, [3.0; 4]);
+    }
+
+    #[test]
+    fn latency_is_max_over_sinks() {
+        let mut graph = graph();
+        let src = graph.add_node(Gain::new(1.0, 0)).ok().unwrap();
+        let a = graph.add_node(Gain::new(1.0, 5)).ok().unwrap();
+        let b = graph.add_node(Gain::new(1.0, 7)).ok().unwrap();
+        graph.connect(src, a).unwrap();
+        graph.connect(src, b).unwrap();
+        graph
+            .compile(Config {
+                block_size: 4,
+                channels: 1,
+            })
+            .unwrap();
+        assert_eq!(graph.latency(), 7);
     }
 
     #[test]
