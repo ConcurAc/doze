@@ -1,3 +1,9 @@
+//! Loading CLAP libraries and the host-side callbacks a plugin calls back
+//! into. This module is the inbound FFI boundary: it opens shared libraries
+//! and hosts the `clap_host` vtable functions, so `unsafe` is allowed here.
+
+#![allow(unsafe_code)]
+
 use std::{
     cell::Cell,
     ffi::{CStr, CString, c_char, c_void},
@@ -10,7 +16,7 @@ use std::{
 use clap_sys::{
     entry::clap_plugin_entry,
     ext::{
-        gui::CLAP_EXT_GUI,
+        gui::{CLAP_EXT_GUI, clap_host_gui},
         log::{CLAP_EXT_LOG, clap_host_log},
         thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check},
     },
@@ -254,7 +260,7 @@ unsafe extern "C" fn host_get_extension(
         return &HOST_THREAD_CHECK as *const _ as *const c_void;
     }
     if id == CLAP_EXT_GUI {
-        return &super::gui::HOST_GUI as *const _ as *const c_void;
+        return &HOST_GUI as *const _ as *const c_void;
     }
     null()
 }
@@ -309,9 +315,71 @@ unsafe extern "C" fn is_audio_thread(host: *const clap_host) -> bool {
 /// `_host` is unused; any pointer is accepted.
 unsafe extern "C" fn host_noop(_host: *const clap_host) {}
 
+/// Host-side `clap.gui` vtable the plugin calls back into.
+static HOST_GUI: clap_host_gui = clap_host_gui {
+    resize_hints_changed: Some(host_resize_hints_changed),
+    request_resize: Some(host_request_resize),
+    request_show: Some(host_request_show),
+    request_hide: Some(host_request_hide),
+    closed: Some(host_closed),
+};
+
+/// `clap_host_gui.resize_hints_changed` callback.
+///
+/// # Safety
+/// Called by the CLAP plugin with a valid `clap_host`.
+unsafe extern "C" fn host_resize_hints_changed(_host: *const clap_host) {}
+
+/// `clap_host_gui.request_resize` callback.
+///
+/// # Safety
+/// Called by the CLAP plugin with a valid `clap_host`.
+unsafe extern "C" fn host_request_resize(host: *const clap_host, width: u32, height: u32) -> bool {
+    // SAFETY: `host` is valid per the callback contract.
+    unsafe { host_data(host) }
+        .and_then(HostData::gui_host)
+        .is_some_and(|gui| gui.resize(width, height))
+}
+
+/// `clap_host_gui.request_show` callback.
+///
+/// # Safety
+/// Called by the CLAP plugin with a valid `clap_host`.
+unsafe extern "C" fn host_request_show(host: *const clap_host) -> bool {
+    // SAFETY: `host` is valid per the callback contract.
+    unsafe { host_data(host) }
+        .and_then(HostData::gui_host)
+        .is_some_and(|gui| gui.show())
+}
+
+/// `clap_host_gui.request_hide` callback.
+///
+/// # Safety
+/// Called by the CLAP plugin with a valid `clap_host`.
+unsafe extern "C" fn host_request_hide(host: *const clap_host) -> bool {
+    // SAFETY: `host` is valid per the callback contract.
+    unsafe { host_data(host) }
+        .and_then(HostData::gui_host)
+        .is_some_and(|gui| gui.hide())
+}
+
+/// `clap_host_gui.closed` callback.
+///
+/// # Safety
+/// Called by the CLAP plugin with a valid `clap_host`.
+unsafe extern "C" fn host_closed(host: *const clap_host, was_destroyed: bool) {
+    // SAFETY: `host` is valid per the callback contract.
+    if let Some(gui) = unsafe { host_data(host) }.and_then(HostData::gui_host) {
+        gui.closed(was_destroyed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;
+    use std::sync::Mutex;
+
+    use doze_host::GuiHost;
 
     use super::*;
 
@@ -344,5 +412,70 @@ mod tests {
 
         data.mark_audio_thread();
         assert!(unsafe { check.is_audio_thread.unwrap()(&host) });
+    }
+
+    #[test]
+    fn exposes_gui_extension() {
+        let host = host_with(std::ptr::null_mut());
+        // SAFETY: `host` is a live host struct and `CLAP_EXT_GUI` is static.
+        let got = unsafe { host.get_extension.unwrap()(&host, CLAP_EXT_GUI.as_ptr()) };
+        assert!(!got.is_null());
+        assert_eq!(got, &HOST_GUI as *const clap_host_gui as *const _);
+    }
+
+    #[derive(Default)]
+    struct RecordingGui {
+        resized: Mutex<Option<(u32, u32)>>,
+        closed: Mutex<Option<bool>>,
+    }
+
+    impl GuiHost for RecordingGui {
+        fn resize(&self, width: u32, height: u32) -> bool {
+            *self.resized.lock().unwrap() = Some((width, height));
+            true
+        }
+        fn show(&self) -> bool {
+            true
+        }
+        fn hide(&self) -> bool {
+            true
+        }
+        fn closed(&self, destroyed: bool) {
+            *self.closed.lock().unwrap() = Some(destroyed);
+        }
+    }
+
+    #[test]
+    fn gui_callbacks_dispatch_to_installed_sink() {
+        let data = HostData::new();
+        let rec = Arc::new(RecordingGui::default());
+        data.set_gui_host(rec.clone());
+        let host = host_with(&data as *const HostData as *mut _);
+        let gui = &HOST_GUI;
+        // SAFETY: `host` points at the live `HostData` above.
+        assert!(unsafe { gui.request_resize.unwrap()(&host, 320, 200) });
+        assert_eq!(*rec.resized.lock().unwrap(), Some((320, 200)));
+        // SAFETY: as above.
+        assert!(unsafe { gui.request_show.unwrap()(&host) });
+        // SAFETY: as above.
+        assert!(unsafe { gui.request_hide.unwrap()(&host) });
+        // SAFETY: as above.
+        unsafe { gui.closed.unwrap()(&host, true) };
+        assert_eq!(*rec.closed.lock().unwrap(), Some(true));
+    }
+
+    #[test]
+    fn gui_callbacks_decline_without_sink() {
+        let data = HostData::new();
+        let host = host_with(&data as *const HostData as *mut _);
+        let gui = &HOST_GUI;
+        // SAFETY: `host` points at the live `HostData` above.
+        assert!(!unsafe { gui.request_resize.unwrap()(&host, 320, 200) });
+        // SAFETY: as above.
+        assert!(!unsafe { gui.request_show.unwrap()(&host) });
+        // SAFETY: as above.
+        assert!(!unsafe { gui.request_hide.unwrap()(&host) });
+        // SAFETY: as above; `closed` is a no-op without a sink.
+        unsafe { gui.closed.unwrap()(&host, false) };
     }
 }

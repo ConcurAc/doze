@@ -1,6 +1,11 @@
 //! A loaded VST3 module: one `GetPluginFactory` plus the component/controller
 //! class ids it advertises. Kept alive by the instances it creates; `ModuleExit`
 //! runs once, when the last instance is dropped.
+//!
+//! This module is the inbound FFI boundary: it opens the shared library and
+//! calls the factory, so `unsafe` is allowed here.
+
+#![allow(unsafe_code)]
 
 use std::{
     ffi::c_void,

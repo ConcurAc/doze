@@ -11,6 +11,7 @@ mod instance;
 mod library;
 mod node;
 mod params;
+mod raw;
 mod state;
 
 pub use gui::Vst3Gui;

@@ -3,9 +3,13 @@
 //! A plugin's editor reports knob moves through `performEdit`; the host writes
 //! them back into the controller so its parameter state stays in sync.
 //!
+//! This is an inbound host callback, so `unsafe` is allowed here.
+//!
 //! ponytail: DSP-side automation (feeding `IProcessData::inputParameterChanges`
 //! into the component) is not wired yet. Add when a plugin needs parameter
 //! changes to reach its audio processing rather than just its editor.
+
+#![allow(unsafe_code)]
 
 use vst3::Steinberg::{int32, kResultOk, tresult};
 use vst3::Steinberg::Vst::{

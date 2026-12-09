@@ -3,6 +3,10 @@
 //! VST3 only reports view resize through this interface; show/hide/close come
 //! through the component handler and the host application. Forward resizes to
 //! the rack's [`GuiHost`] sink.
+//!
+//! This is an inbound host callback, so `unsafe` is allowed here.
+
+#![allow(unsafe_code)]
 
 use std::sync::Arc;
 

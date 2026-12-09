@@ -9,6 +9,7 @@ mod instance;
 mod library;
 mod node;
 mod params;
+mod raw;
 mod state;
 
 pub use gui::ClapGui;

@@ -1,12 +1,14 @@
 //! Wraps a [`Vst3Instance`] as a graph node, feeding VST3 the graph's planar
 //! buffers directly (no copy).
+//!
+//! Safe apart from one [`Send`] claim justified below: the process dispatch
+//! lives in [`super::raw`].
+#![deny(unsafe_code)]
 
 use std::ptr::null_mut;
 
-use vst3::Steinberg::Vst::{
-    AudioBusBuffers, IAudioProcessorTrait, ProcessData, ProcessModes_, SymbolicSampleSizes_,
-};
 use doze_graph::{Block, BlockMut, Node};
+use vst3::Steinberg::Vst::{AudioBusBuffers, ProcessData, ProcessModes_, SymbolicSampleSizes_};
 
 use super::instance::Vst3Instance;
 
@@ -19,6 +21,7 @@ pub struct Vst3Node {
 
 // SAFETY: `Vst3Node` owns its instance and only stores pointers into its own
 // buffers; moving it across threads does not move the plugin.
+#[allow(unsafe_code)]
 unsafe impl Send for Vst3Node {}
 
 impl Vst3Node {
@@ -79,14 +82,10 @@ impl Node<f32> for Vst3Node {
             processContext: null_mut(),
         };
 
-        // SAFETY: pointer validity follows the VST3 contract at this call site.
-        unsafe {
-            self.instance.audio.process(&mut data);
-        }
+        self.instance.process(&mut data);
     }
 
     fn latency(&self) -> usize {
-        // SAFETY: pointer validity follows the VST3 contract at this call site.
-        unsafe { self.instance.audio.getLatencySamples() }.max(0) as usize
+        self.instance.latency()
     }
 }
