@@ -19,11 +19,6 @@ re-exports.
 
 ## Re-exports
 
-### `doze_common::midi`
-| Re-exported from | Available as |
-|---|---|
-| `midi_consts` | `midi` |
-
 ### `doze_common::collections`
 | Re-exported from | Available as |
 |---|---|
@@ -31,6 +26,9 @@ re-exports.
 | `rapidhash::RapidHashSet` | `HashSet` |
 | `indexmap::IndexMap` | `IndexMap` |
 | `indexmap::IndexSet` | `IndexSet` |
+
+### `doze_common::midi`
+MIDI 1.0 status-byte constants, inlined so the crate stays `no_std`.
 
 ## License
 

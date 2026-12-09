@@ -26,8 +26,8 @@ pub mod identifier;
 #[cfg(feature = "std")]
 pub mod collections;
 
-/// MIDI constants re-exported for convenience.
-pub use midi_consts as midi;
+/// MIDI 1.0 status-byte constants (inlined, `no_std`-safe).
+pub mod midi;
 
 /// Commonly used items.
 pub mod prelude {
