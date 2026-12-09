@@ -6,9 +6,8 @@ A lightweight Rust framework for building audio plugins. Write plugin logic once
 
 Currently supports **CLAP** and **VST3**.
 
-`doze` is a library-only workspace. Binaries, example plugins, and the agent
-tooling live in the sibling [`daze`](../daze) repository, which builds on
-`doze` via path dependencies.
+`doze` is a library-only workspace: it ships the crates and backends, not
+binaries or example plugins.
 
 ## Design Goals
 
@@ -19,15 +18,15 @@ tooling live in the sibling [`daze`](../daze) repository, which builds on
 
 ## Crates
 
-| Crate | Description |
-|---|---|
-| [`doze`](.) | Facade re-exporting `doze_plugin`, `doze_common`, and enabled backends |
-| [`doze_plugin`](crates/doze_plugin) | Format-neutral plugin API |
-| [`doze_graph`](crates/doze_graph) | RT-safe audio graph |
-| [`doze_host`](crates/doze_host) | Format-neutral host API |
-| [`doze_common`](crates/doze_common) | Shared types and utilities |
-| [`doze_clap`](backends/doze_clap) | CLAP implementation |
-| [`doze_vst3`](backends/doze_vst3) | VST3 implementation |
+| Crate                               | Description                                                                                                             |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| [`doze`](.)                         | Facade re-exporting `doze_plugin`, `doze_common`, and enabled backends (`doze_graph` and `doze_host` are used directly) |
+| [`doze_plugin`](crates/doze_plugin) | Format-neutral plugin API                                                                                               |
+| [`doze_graph`](crates/doze_graph)   | RT-safe audio graph                                                                                                     |
+| [`doze_host`](crates/doze_host)     | Format-neutral host API                                                                                                 |
+| [`doze_common`](crates/doze_common) | Shared types and utilities                                                                                              |
+| [`doze_clap`](backends/doze_clap)   | CLAP implementation                                                                                                     |
+| [`doze_vst3`](backends/doze_vst3)   | VST3 implementation                                                                                                     |
 
 ## Getting Started
 
@@ -37,16 +36,6 @@ Enable the backends you need through `doze`'s features:
 [dependencies]
 doze = { version = "0.1", features = ["clap", "vst3"] }
 ```
-
-Minimal plugin and host examples live in [`daze`](../daze):
-
-```sh
-cd ../daze
-cargo build -p gain --release
-```
-
-CLAP needs the Rust nightly compiler for `min_specialization`. See
-[`daze/examples/gain`](../daze/examples/gain) for the minimal plugin.
 
 ## Status
 

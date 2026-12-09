@@ -29,8 +29,9 @@ impl Plugin for MyPlugin {
 The factory entry point. Construct your plugin descriptors, extensions, and builders here,
 then return a `PluginFactoryBuilder` to register them with the host.
 
-`Api` names the plugin standard this entry targets, so the backend resolves which
-extensions it carries at compile time. A plugin targets one backend per entry type.
+The `PluginApi` type parameter (`Clap`, `Vst3`, …) names the plugin standard this
+entry targets, so the backend resolves which extensions it carries at compile time.
+An entry type may implement `Entry` for several backends.
 
 ```rust
 impl Entry<doze_clap::Clap> for MyEntry {
