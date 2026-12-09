@@ -36,8 +36,10 @@ pub trait HostApi: Sized {
     type Params: HostParams;
     /// The plugin's serializable state.
     type State: HostState;
-    /// A [`doze_graph::Node`] that drives this instance.
-    type Node: doze_graph::Node<f32>;
+    /// Sample type this backend's node processes (`f32` or `f64`).
+    type Sample: doze_common::sample::Sample;
+    /// A [`doze_graph::Node`] that drives this instance at [`Self::Sample`].
+    type Node: doze_graph::Node<Self::Sample>;
 
     /// Open a library and run the format's one-time entry `init`.
     fn load(path: &Path) -> Result<Self::Library, HostError>;

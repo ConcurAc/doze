@@ -33,6 +33,7 @@ impl doze_host::HostApi for Clap {
     type Gui = ClapGui;
     type Params = ClapParams;
     type State = ClapState;
+    type Sample = f32;
     type Node = ClapNode;
 
     fn load(path: &Path) -> Result<Self::Library, HostError> {

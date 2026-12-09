@@ -10,4 +10,5 @@ license.workspace = true
 readme = "README.md"
 
 [dependencies]
+doze_common.workspace = true
 doze_graph.workspace = true

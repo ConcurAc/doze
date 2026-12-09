@@ -36,6 +36,7 @@ impl doze_host::HostApi for Vst3 {
     type Gui = Vst3Gui;
     type Params = Vst3Params;
     type State = Vst3State;
+    type Sample = f32;
     type Node = Vst3Node;
 
     fn load(path: &Path) -> Result<Self::Library, HostError> {

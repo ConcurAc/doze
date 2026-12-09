@@ -62,6 +62,10 @@ struct FakeNode {
     channels: usize,
 }
 
+/// Compile-check: the host seam admits a backend whose node processes `f64`.
+#[allow(dead_code)]
+fn f64_sample_is_a_valid_choice<A: HostApi<Sample = f64>>() {}
+
 impl doze_graph::Node<f32> for FakeNode {
     fn process(&mut self, input: Block<'_, f32>, output: BlockMut<'_, f32>) {
         assert_eq!(self.channels, output.channels());
@@ -99,6 +103,7 @@ impl HostApi for Fake {
     type Gui = FakeGui;
     type Params = FakeParams;
     type State = FakeState;
+    type Sample = f32;
     type Node = FakeNode;
     fn load(_p: &Path) -> Result<Self::Library, HostError> {
         Ok(FakeLib)
