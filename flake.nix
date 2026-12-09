@@ -24,17 +24,14 @@
           inherit system;
           overlays = [ rust-overlay.overlays.default ];
         };
-        rust = pkgs.rust-bin.selectLatestNightlyWith (
-          toolchain:
-          toolchain.minimal.override {
-            extensions = [
-              "cargo"
-              "rust-src"
-              "rustfmt"
-              "clippy"
-            ];
-          }
-        );
+        rust = pkgs.rust-bin.stable.latest.minimal.override {
+          extensions = [
+            "cargo"
+            "rust-src"
+            "rustfmt"
+            "clippy"
+          ];
+        };
 
         nativeBuildInputs = with pkgs; [
           pkg-config
@@ -43,9 +40,9 @@
           rust
         ];
 
-        # Runtime deps for winit (Slint example) plus headless GUI testing.
-        # `packages` only extends PATH; winit dlopens X11/Wayland at runtime, so
-        # each shell also appends `makeLibraryPath guiInputs` to LD_LIBRARY_PATH.
+        # Runtime libs the backends dlopen for window embedding (X11/Wayland)
+        # plus headless GUI testing. `packages` only extends PATH, so each shell
+        # also appends `makeLibraryPath guiInputs` to LD_LIBRARY_PATH.
         guiInputs = with pkgs; [
           libGL
           libglvnd
@@ -79,12 +76,6 @@
           };
           validate = pkgs.mkShell {
             packages = [ pkgs.pluginval ];
-          };
-          agent = pkgs.mkShell {
-            packages = guiInputs ++ [
-              pkgs.rust-analyzer
-              pkgs.soundcraft
-            ];
           };
         };
       }
