@@ -1,42 +1,27 @@
 //! VST3 plugin factory: class discovery and instance creation.
+//!
+//! VST3 has no owned descriptor type; `PluginDescriptor` is projected directly,
+//! so there is no `factory/descriptor` counterpart. Feature mapping lives in
+//! [`crate::plugin::feature`].
 
 use std::ffi::c_void;
 
-use doze_plugin::{
-    factory::plugin::{PluginDefinition, PluginFactoryBuilder},
-    plugin::{PluginDescriptor, PluginFeature},
-};
+use doze_plugin::factory::plugin::PluginFactoryBuilder;
 use vst3::Steinberg::{
-    FIDString, FUnknown, IPluginFactory2, IPluginFactory2Trait,
-    IPluginFactoryTrait, PClassInfo, PClassInfo2, PClassInfo_, PFactoryInfo, PFactoryInfo_, TUID,
-    int32, kInvalidArgument, kOutOfMemory, kResultOk, tresult,
+    FIDString, FUnknown, IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo,
+    PClassInfo2, PClassInfo_, PFactoryInfo, PFactoryInfo_, TUID, int32, kInvalidArgument,
+    kOutOfMemory, kResultOk, tresult,
 };
 use vst3::{Class, ComWrapper};
 
 use crate::{
     Vst3,
-    plugin::{Vst3Component, Vst3Controller, copy_cstring, fuid},
+    plugin::{Vst3Component, Vst3Controller, copy_cstring, feature::sub_categories},
 };
 
-/// One plugin's component/controller pair and the definition they are built from.
-pub struct Vst3FactoryEntry {
-    /// Component class id derived from the plugin descriptor.
-    pub component_cid: TUID,
-    /// Controller class id derived from the plugin descriptor.
-    pub controller_cid: TUID,
-    /// The definition used to build component and controller instances.
-    pub definition: PluginDefinition<Vst3>,
-}
+mod plugin;
 
-impl Vst3FactoryEntry {
-    fn new(definition: PluginDefinition<Vst3>) -> Self {
-        Self {
-            component_cid: fuid(&definition.descriptor.id, b"component"),
-            controller_cid: fuid(&definition.descriptor.id, b"controller"),
-            definition,
-        }
-    }
-}
+pub use plugin::Vst3FactoryEntry;
 
 /// VST3 plugin factory backed by the doze plugin definitions.
 pub struct Vst3Factory {
@@ -196,38 +181,14 @@ impl IPluginFactory2Trait for Vst3Factory {
     }
 }
 
-/// VST3 sub-categories, pipe-separated, derived from the plugin's features.
-fn sub_categories(descriptor: &PluginDescriptor) -> String {
-    let mut parts = Vec::new();
-    if descriptor.features.contains(&PluginFeature::Instrument) {
-        parts.push("Instrument");
-    }
-    if descriptor.features.contains(&PluginFeature::Synthesizer) {
-        parts.push("Synth");
-    }
-    if descriptor.features.contains(&PluginFeature::Sampler) {
-        parts.push("Sampler");
-    }
-    if descriptor.features.contains(&PluginFeature::Drum) {
-        parts.push("Drum");
-    }
-    if descriptor.features.contains(&PluginFeature::DrumMachine) {
-        parts.push("DrumMachine");
-    }
-    if parts.is_empty() {
-        "Fx".to_string()
-    } else {
-        parts.join("|")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::fuid;
     use doze_common::identifier::StrongIdentifier;
     use doze_plugin::{
         extensions::params::{Param, ParamFlags, ParamGroup, ParamRange, Params},
-        factory::plugin::PluginBuilder,
+        factory::plugin::{PluginBuilder, PluginDefinition},
         plugin::{Plugin, PluginDescriptor},
         process::{Process, Status},
     };
@@ -360,21 +321,5 @@ mod tests {
         assert_eq!(string(&info.category), "Audio Module Class");
         // Dummy has no features → default effect category.
         assert_eq!(string(&info.subCategories), "Fx");
-    }
-
-    #[test]
-    fn sub_categories_map_instrument_features() {
-        let descriptor = PluginDescriptor {
-            id: "com.example.synth".into(),
-            name: "Synth".into(),
-            vendor: "Example".into(),
-            version: "0.1.0".into(),
-            url: None,
-            manual_url: None,
-            support_url: None,
-            description: None,
-            features: vec![PluginFeature::Instrument, PluginFeature::Synthesizer],
-        };
-        assert_eq!(sub_categories(&descriptor), "Instrument|Synth");
     }
 }

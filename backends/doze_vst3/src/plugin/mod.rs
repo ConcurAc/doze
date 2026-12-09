@@ -36,6 +36,7 @@ use crate::{
 };
 
 pub mod editor;
+pub(crate) mod feature;
 pub mod view;
 
 pub use editor::Vst3Controller;
